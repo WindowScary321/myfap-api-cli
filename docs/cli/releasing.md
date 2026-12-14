@@ -62,10 +62,9 @@ Không dùng `--force`, không di chuyển/xóa tag để sửa một release đ
 ```text
 push tag stable
   → validate tag/version/lockfile và commit thuộc origin/main
-  → reusable CI trên đúng SHA đã resolve
-  → đối chiếu artifact và trạng thái file trên PyPI
-  → Trusted Publishing chỉ những file còn thiếu
-  → kiểm cài từ PyPI trên matrix
+  → reusable CI trên đúng SHA đã resolve (source + build + artifact smoke)
+  → verify manifest, đối chiếu PyPI và Trusted Publishing chỉ những file còn thiếu
+  → kiểm cài từ PyPI (JSON API + Simple API PEP 691) trên ubuntu-latest / Python 3.11
   → tạo hoặc hoàn tất GitHub Release
 ```
 
@@ -89,14 +88,14 @@ Preflight đọc JSON metadata của đúng version trên PyPI và đối chiế
 | Có đủ file, tất cả đúng hash | Bỏ qua upload, tiếp tục smoke/release |
 | Có file lạ hoặc hash không khớp | Dừng; không ghi đè, không bỏ qua lỗi |
 
-Job có quyền publish chỉ tải artifact, kiểm inventory/hash bằng verifier inline, đọc lại metadata index rồi gọi action Trusted Publishing. Việc đọc lại ngay trước upload là bắt buộc khi rerun job thất bại: output preflight của lần trước có thể đã cũ nếu server nhận được một phần hoặc toàn bộ file. File đã có đúng hash được loại khỏi thư mục upload; nếu không còn file thiếu thì bỏ qua action upload. Metadata lỗi hoặc hash xung đột phải dừng. Không checkout hoặc chạy mã nguồn dự án trong job này. Không bật `skip-existing` để che xung đột. Concurrency theo tag và không hủy publish đang chạy.
+Job có quyền publish tự tải artifact, chạy **một bước inline duy nhất** kiểm `VERSION == CI_VERSION`, inventory/hash `SHA256SUMS`, đọc JSON metadata đúng version trên PyPI và chỉ copy các file còn thiếu sang `upload/` trước khi gọi action Trusted Publishing. Nếu tất cả file đã có đúng hash trên index thì bước upload bị bỏ qua (`publish_required=false`). Metadata lỗi hoặc hash xung đột phải dừng. Không checkout hoặc chạy mã nguồn dự án trong job này. Không bật `skip-existing` để che xung đột. Concurrency theo tag và không hủy publish đang chạy.
 
 ### Kiểm sau upload
 
-- Job verify không có OIDC, giới hạn 15 phút, chạy Ubuntu/Windows × Python 3.9/3.11.
-- Chờ index tối đa 6 lần, cách nhau 10 giây. Retry dành cho độ trễ xuất hiện package trên index; lỗi dependency, metadata, CLI hoặc hash không được coi là index chưa sẵn sàng.
+- Vì reusable `ci.yml` đã cài thử wheel và sdist trên cả 4 tổ hợp Ubuntu/Windows × Python 3.9/3.11 ngay trước khi upload, job `verify` sau publish chạy gọn trên **1 runner `ubuntu-latest` / Python `3.11`**, không có OIDC, giới hạn 15 phút.
+- `scripts/smoke_index.py` chờ tối đa 10 lần, cách nhau 15 giây (trần cấu hình tối đa 12 lần) và xác nhận **cả JSON API (`/pypi/myfap/<version>/json`) lẫn Simple API PEP 691 (`/simple/myfap/`)** đã hiển thị đủ wheel và sdist khớp SHA-256 trước khi chạy `pip install` (tránh lệch cache CDN khiến Ubuntu fail sớm).
 - Cài đúng `myfap==X.Y.Z` trong venv sạch ngoài checkout, không cache, chỉ dùng `https://pypi.org/simple/`; loại bỏ cấu hình extra index và đường dẫn import bên ngoài.
-- Chạy `pip check`, đối chiếu metadata/version CLI và `myfap --help`. Không đăng nhập FEID hoặc gọi API FAP trong post-publish smoke.
+- Chạy `pip check`, đối chiếu metadata/version CLI và `myfap --help`. Không đăng nhập FEID hoặc gọi API FAP trong post-publish smoke. Lỗi ở từng bước báo tên bước an toàn (như `install`, `check`, `version`) mà không lộ output của `pip`.
 
 ### GitHub Release
 
