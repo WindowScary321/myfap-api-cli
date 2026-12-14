@@ -141,7 +141,7 @@ Nếu khai báo cùng option ở nhiều cấp, giá trị ở lệnh con đư�
 - [CI và kiểm tra artifact](./docs/cli/development.md#ci-và-kiểm-tra-artifact)
 
 ## Ghi công
-- API đã được reverse engineer từ [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): phiên bản *2.0.6*, versionCode: *31*
+- API đã được reverse engineer từ [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): phiên bản *2.0.9*, versionCode: *34*
 - [JADX](https://github.com/skylot/jadx): decompile và unpack APK Android
 - [Hermes decomp](https://github.com/SymbioticSec/hermes-decomp): decompile `index.android.bundle` về JS có thể đọc được
 - [Burp Suite Community Edition](https://portswigger.net/burp): bắt gói tin và phân tích động ứng dụng myFAP

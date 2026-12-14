@@ -143,7 +143,7 @@ If the same option is passed at multiple command levels, the subcommand value ta
 - [CI and Artifact Checks](./docs/cli/development.md#ci-và-kiểm-tra-artifact)
 
 ## Credits
-- Internal APIs reverse engineered from [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): version *2.0.6*, versionCode *31*
+- Internal APIs reverse engineered from [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): version *2.0.9*, versionCode *34*
 - [JADX](https://github.com/skylot/jadx): decompiling and unpacking the Android APK
 - [Hermes decomp](https://github.com/SymbioticSec/hermes-decomp): decompiling `index.android.bundle` into readable JavaScript
 - [Burp Suite Community Edition](https://portswigger.net/burp): intercepting packets and dynamic analysis of myFAP
