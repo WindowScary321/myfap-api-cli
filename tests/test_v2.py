@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from myfap import v2
+from myfap import errors, v2
 from myfap.errors import ApiError
 
 
@@ -159,6 +159,50 @@ class V2TransportTests(unittest.TestCase):
             v2.request(self.session, "GetSemester", credential="fake", campus="TEST")
         self.assertNotIn("PRIVATE_SECRET", str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
+
+    def test_build34_no_campus_query_reads_keep_campus_only_in_headers(self):
+        with requests.Session() as session, patch.object(session, "send", return_value=Mock()) as send, \
+             patch.object(v2, "create_checksum", return_value="fake%3d:123") as signer:
+            for operation in ("GetTuitionNotice", "GetStudentRate"):
+                with self.subTest(operation=operation):
+                    v2.request(session, operation, credential="FAKE_V2_KEY", campus="HN", params={"rollNumber": "FAKE+ROLL"})
+                    prepared = send.call_args.args[0]
+                    self.assertEqual(parse_qs(urlsplit(prepared.url).query), {"rollNumber": ["FAKE+ROLL"]})
+                    self.assertEqual(prepared.headers["CampusCode"], "HN")
+                    self.assertEqual(prepared.headers["Authorization"], "Bearer FAKE_V2_KEY")
+                    self.assertNotIn("Content-Type", prepared.headers)
+                    with self.assertRaises(ApiError):
+                        v2.request(session, operation, credential="FAKE_V2_KEY", campus="HN",
+                                   params={"CampusCode": "HN", "rollNumber": "FAKE+ROLL"})
+            self.assertEqual(signer.call_count, 2)
+
+    def test_auth_session_operations_require_exact_refresh_token_body(self):
+        for operation in ("RefreshToken", "Logout"):
+            with self.subTest(operation=operation), patch.object(v2, "create_checksum", return_value="fake%3d:123") as signer:
+                v2.request(self.session, operation, credential="FAKE_KEY", campus="HN",
+                           body={"refreshToken": "fake-refresh"}, timeout=4)
+                call = self.session.request.call_args
+                self.assertEqual(call.args, ("POST", f"{v2.FAP_PROXY_HOST}/{operation}"))
+                self.assertEqual(call.kwargs["params"], {})
+                self.assertEqual(call.kwargs["json"], {"refreshToken": "fake-refresh"})
+                self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer FAKE_KEY")
+                self.assertEqual(call.kwargs["headers"]["CampusCode"], "HN")
+                self.assertEqual(call.kwargs["headers"]["Content-Type"], "application/json")
+                signer.assert_called_once_with("FAKE_KEY")
+            for bad_kwargs in (
+                {"params": {"CampusCode": "HN"}, "body": {"refreshToken": "SECRET"}},
+                {"body": None},
+                {"body": {}},
+                {"body": {"refreshToken": ""}},
+                {"body": {"refreshToken": "SECRET", "extra": 1}},
+            ):
+                with self.subTest(operation=operation, bad_kwargs=bad_kwargs):
+                    with self.assertRaises(ApiError) as caught:
+                        v2.request(self.session, operation, credential="FAKE_KEY", campus="HN", **bad_kwargs)
+                    self.assertNotIn("SECRET", str(caught.exception))
+
+    def test_v2_authenticated_read_operations_match_adapter_read_operations(self):
+        self.assertEqual(errors.V2_AUTHENTICATED_READ_OPERATIONS, v2.READ_OPERATIONS - {"GetWeekByDate"})
 
 
 

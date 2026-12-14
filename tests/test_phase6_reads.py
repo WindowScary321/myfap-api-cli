@@ -364,15 +364,58 @@ class RatingListTests(unittest.TestCase):
             "campusCode": "TEST", "rollNumber": "TEST000", "Authen": "FAKE_FAP_KEY", "checksum": "SYNTHETIC_RATE_LIST"})
         checksum.assert_called_once_with("TEST000", "TEST")
 
-    def test_rating_list_v2_stub_is_rejected_before_session_load_or_http(self):
+    def test_rating_list_v2_reads_without_campus_query_param(self):
         self.save_session("v2")
-        with patch("myfap.auth.MyFapAuth.load_session") as load, patch("requests.Session.request") as request:
+        payload = {"code": 200, "data": [{"id": "RATE-1", "serviceName": "Synthetic service", "isRate": False}]}
+        with patch("requests.Session.request", return_value=response(payload)) as request:
             result = self.runner.invoke(app, ["--config", str(self.path), "other", "rating", "list", "--stdout"])
-        self.assertEqual(result.exit_code, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("GetStudentRate", result.stderr)
-        load.assert_not_called()
-        request.assert_not_called()
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), payload)
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[0], "GET")
+        self.assertTrue(request.call_args.args[1].endswith("/GetStudentRate"))
+        self.assertEqual(request.call_args.kwargs["params"], {"rollNumber": "TEST000"})
+        self.assertEqual(request.call_args.kwargs["headers"]["CampusCode"], "TEST")
+        self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer FAKE_FAP_KEY")
+
+
+class TuitionNoticeTests(unittest.TestCase):
+    setUp = BalanceCommandTests.setUp
+    save_session = BalanceCommandTests.save_session
+
+    def test_tuition_notice_v2_preserves_envelope_and_null_fields(self):
+        for data in (
+            {"tuitionDue": 1500000, "paymentDeadline": "2026-12-31T00:00:00", "overpaidAmount": None, "insufficientBalance": True},
+            {"tuitionDue": None, "paymentDeadline": None, "overpaidAmount": None, "insufficientBalance": False},
+        ):
+            with self.subTest(data=data):
+                self.save_session("v2")
+                payload = {"code": 200, "data": data}
+                with patch("requests.Session.request", return_value=response(payload)) as request:
+                    result = self.runner.invoke(app, ["--config", str(self.path), "other", "tuition-notice", "--stdout"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(json.loads(result.stdout), payload)
+                request.assert_called_once()
+                self.assertEqual(request.call_args.args[0], "GET")
+                self.assertTrue(request.call_args.args[1].endswith("/GetTuitionNotice"))
+                self.assertEqual(request.call_args.kwargs["params"], {"rollNumber": "TEST000"})
+                self.assertEqual(request.call_args.kwargs["headers"]["CampusCode"], "TEST")
+                self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer FAKE_FAP_KEY")
+
+    def test_tuition_notice_v1_is_rejected_before_http_and_preserves_session(self):
+        for version in ("v1", "v2"):
+            with self.subTest(version=version):
+                self.save_session(version)
+                before = self.path.read_bytes()
+                args = ["--config", str(self.path), "--api-version", "v1", "other", "tuition-notice", "--stdout"] if version == "v2" else ["--config", str(self.path), "other", "tuition-notice", "--stdout"]
+                with patch("myfap.auth.MyFapAuth.load_session") as load, patch("requests.Session.request") as request:
+                    result = self.runner.invoke(app, args)
+                self.assertEqual(result.exit_code, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("GetTuitionNotice", Text.from_ansi(result.stderr).plain)
+                load.assert_not_called()
+                request.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), before)
 
 
 class V1ObservedFailureTests(unittest.TestCase):
@@ -533,6 +576,7 @@ class ReadSliceAcceptanceTests(unittest.TestCase):
     def test_expiry_retries_once_with_fresh_credential_at_cli_seam(self):
         signals = (
             ("v1", {"code": 201, "message": "Token invalid", "data": None}, 200),
+            ("v2", {"code": 201, "message": "Token invalid", "data": None}, 200),
             ("v2", {"code": 401, "data": None}, 200),
             ("v2", {"code": 200, "data": []}, 401),
         )

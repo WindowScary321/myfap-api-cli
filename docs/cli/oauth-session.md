@@ -41,9 +41,11 @@ myfap refresh
 myfap --config ./local-state.json refresh
 ```
 
-Lệnh đọc tự refresh rồi retry tối đa một lần khi nhận HTTP 401. Với API v1, cùng cơ chế đó áp dụng cho body `code: 201` có message chính xác `Token invalid` trên 17 FAP read operation có `Authen`. Nhóm operation này gồm kỳ học, news, feedback/profile, notification, học phí, subjects, lịch học, điểm, điểm danh, lịch thi, đơn từ và thông tin sinh viên/campus. Bốn operation cốt lõi đã được đối chiếu trực tiếp với caller APK; 13 operation còn lại là mở rộng QoL theo cùng exact-message guard.
+Lệnh đọc tự refresh rồi retry tối đa một lần khi nhận HTTP 401 hoặc tín hiệu hết phiên ứng dụng rõ ràng. Với API v1 (17 read có `Authen`) và API v2 (các read có xác thực trong `V2_AUTHENTICATED_READ_OPERATIONS`), body `code: 201` kèm message chính xác `Token invalid` đều nâng thành lỗi hết phiên để refresh/retry tối đa một lần; với v2 còn gồm `code: 401` hoặc `errorMessage: "Unauthorized"`.
 
-Body `201` thiếu hoặc sai message vẫn là lỗi operation. News/notification rỗng cũng không refresh. Public bootstrap, tra tuần và survey không mang FAP `Authen`, nên không tự refresh. Body `401` của v1, timeout, lỗi mạng, HTTP 403/5xx và App Check cũng không gây refresh. Request ghi không tự retry.
+Body `201` thiếu hoặc sai message vẫn là lỗi operation. News/notification rỗng cũng không refresh. Public bootstrap, tra tuần (`GetWeekByDate`), `RefreshToken`, `Logout` và survey không tự kích hoạt retry theo `201 Token invalid`. Body `401` của v1, timeout, lỗi mạng, HTTP 403/5xx và App Check cũng không gây refresh. Request ghi không tự retry.
+
+Với phiên API v2 đã lưu `fap_refresh_token` từ `AuthenticationByFeId`, `refresh` ưu tiên gọi fast-path `POST /MyFAP/RefreshToken` để đổi `authenKey` mới trực tiếp trên gateway mà không cần mở lại luồng FEID OIDC. Nếu fast-path lỗi (kể cả khi proxy từ chối `APP_CHECK_FAILED` do thiết bị desktop không có Play Integrity), CLI xóa `fap_refresh_token` và tự động rơi xuống luồng FEID OIDC `refresh_token` + handshake lại như cũ. Trình tự fallback này đã có unit test giả lập và **chưa kiểm chứng live**.
 
 Refresh giữ lock từ lúc đọc session đến lúc lưu xong để hai process không rotate cùng token. Nếu process khác đã refresh cùng tài khoản và binding, CLI dùng session mới. Nếu identity hoặc binding đã đổi, command dừng và yêu cầu chạy lại.
 
@@ -61,8 +63,8 @@ Nếu xác minh ID token thất bại, hãy đăng nhập lại bằng `login --
 
 Session là JSON chứa credential trên máy và không được mã hóa. CLI tạo file tạm cùng thư mục, flush/fsync rồi thay thế atomic. Trên Unix, file được đặt quyền `0600`; trên Windows, quyền truy cập phụ thuộc ACL của thư mục tài khoản.
 
-Logout xóa session và dọn `<tên-session>.lock` khi có thể xóa an toàn. Trên Windows, handle của process khác có thể ngăn xóa sidecar; khi đó CLI giữ file khóa để bảo toàn đồng bộ. File này không chứa token và không nên xóa thủ công khi CLI đang chạy.
+Logout mặc định (`myfap logout`) xóa session và dọn `<tên-session>.lock` hoàn toàn offline mà không parse JSON, nên vẫn dọn được file hỏng. Nếu chạy `myfap logout --revoke`, CLI đọc thử metadata phiên v2 và gửi best-effort `POST /MyFAP/Logout` (timeout tối đa 4 giây) với `fap_refresh_token` trước khi luôn xóa file local dù server lỗi hoặc file hỏng. Trên Windows, handle của process khác có thể ngăn xóa sidecar; khi đó CLI giữ file khóa để bảo toàn đồng bộ. File này không chứa token và không nên xóa thủ công khi CLI đang chạy.
 
 Giữ session, file xuất dữ liệu, HAR/SAZ và biến bí mật ngoài Git. `docs/` chỉ thuộc repository, không nằm trong artifact PyPI. CI dùng dữ liệu giả; đăng nhập FEID và API thật được kiểm chứng thủ công với session tạm riêng.
 
-`logout` không parse nội dung session, nên vẫn dọn được file JSON hỏng. CLI chỉ xóa file thường sau khi lấy lock và kiểm tra lại đường dẫn; symlink, reparse point và thư mục đều bị từ chối.
+`logout` không parse nội dung session (khi không dùng `--revoke`), nên vẫn dọn được file JSON hỏng. CLI chỉ xóa file thường sau khi lấy lock và kiểm tra lại đường dẫn; symlink, reparse point và thư mục đều bị từ chối.

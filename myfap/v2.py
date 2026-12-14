@@ -16,7 +16,9 @@ from .errors import ApiError
 # GetVersion: caller APK dùng GET (module_599.js:662) nhưng proxy hiện trả 405 với GET;
 # POST body rỗng được chấp nhận (thí nghiệm 24/10/2026), nên đi theo nhánh bootstrap.
 BOOTSTRAP_OPERATIONS = frozenset({"GetAllActiveCampus", "GetApiActive", "GetVersion"})
+AUTH_SESSION_OPERATIONS = frozenset({"RefreshToken", "Logout"})
 OPERATION_ALIASES = {"getCourseAttendance": "GetCourseAttendance"}
+_NO_CAMPUS_QUERY_OPERATIONS = frozenset({"GetSemester", "GetWeekByDate", "GetTuitionNotice", "GetStudentRate"})
 _READ_QUERY_FIELDS = {
     "GetSemester": (),
     "GetTop10News": ("type",),
@@ -25,12 +27,14 @@ _READ_QUERY_FIELDS = {
     "CheckUpdateProfile": ("rollNumber",),
     "GetNotificationByRoll": ("rollNumber",),
     "GeFeeByRoll": ("rollNumber",),
+    "GetTuitionNotice": ("rollNumber",),
     "GetBalance": ("rollNumber",),
     "GetSubjets": (),
     "GetSubjectBySemester": ("Semester",),
     "GetActivityStudent": ("rollNumber", "Semester"),
     "GetStudentMark": ("rollNumber", "Semester"),
     "GetSemesterMark": ("rollNumber",),
+    "GetStudentRate": ("rollNumber",),
     "GetCourseOfSemester": ("rollNumber", "semester"),
     "GetDiemphongtrao": ("rollNumber", "semester"),
     "GetMarkByCourse": ("rollNumber", "CourseId"),
@@ -47,7 +51,7 @@ _READ_QUERY_FIELDS = {
     "GetWeekByDate": ("date",),
 }
 READ_OPERATIONS = frozenset(_READ_QUERY_FIELDS)
-SUPPORTED_OPERATIONS = BOOTSTRAP_OPERATIONS | READ_OPERATIONS | {"AuthenticationByFeId"}
+SUPPORTED_OPERATIONS = BOOTSTRAP_OPERATIONS | READ_OPERATIONS | {"AuthenticationByFeId"} | AUTH_SESSION_OPERATIONS
 
 
 def _text(value):
@@ -63,7 +67,7 @@ def _positive_int(value):
 
 def _read_params(operation, params, campus):
     query = {}
-    if operation not in {"GetSemester", "GetWeekByDate"}:
+    if operation not in _NO_CAMPUS_QUERY_OPERATIONS:
         if params.pop("CampusCode", campus) != campus:
             raise ApiError("Campus trong query API v2 không khớp session.")
         query["CampusCode"] = campus
@@ -116,6 +120,11 @@ def request(session, operation, *, credential=None, campus=None, params=None, bo
             payload = {"token": credential}
             if params or body is not None and body != payload:
                 raise ApiError("Body handshake API v2 không hợp lệ.")
+            method = "POST"
+        elif operation in AUTH_SESSION_OPERATIONS:
+            if params or not isinstance(body, dict) or set(body) != {"refreshToken"} or not _text(body["refreshToken"]):
+                raise ApiError("Body phiên API v2 không hợp lệ.")
+            payload = {"refreshToken": body["refreshToken"]}
             method = "POST"
         else:
             if body is not None:

@@ -310,6 +310,123 @@ class AuthV2Tests(unittest.TestCase):
         self.assertTrue(stored["fap_needs_reauth"])
         auth.session.post.assert_not_called()
 
+    def test_v2_handshake_persists_fap_refresh_token_and_clears_on_v1_switch(self):
+        auth = self.target("v2")
+        auth.session.request.return_value = response({
+            "code": 200,
+            "data": [identity(refreshToken="fake-gw-refresh", expiresIn=3600)],
+        })
+        with patch.object(module.time, "time", return_value=1000.0):
+            self.assertTrue(auth.load_session())
+        stored = self.stored()
+        self.assertEqual(stored["fap_refresh_token"], "fake-gw-refresh")
+        self.assertEqual(stored["fap_expires_at"], 4600.0)
+
+        auth_v1 = self.target("v1")
+        self.assertTrue(auth_v1.load_session())
+        stored_v1 = self.stored()
+        self.assertIsNone(stored_v1["fap_refresh_token"])
+        self.assertIsNone(stored_v1["fap_expires_at"])
+
+    def test_v2_refresh_prefers_gateway_refresh_token_without_calling_oidc(self):
+        saved = self.stored()
+        saved.update(api_version="v2", authen_key="fake-v2-old", fap_refresh_token="fake-gw-refresh", fap_expires_at=2000.0)
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        auth = self.target()
+        self.assertTrue(auth.load_session())
+        auth.session.request.return_value = response({
+            "code": 200,
+            "data": [identity(authenKey="fake-v2-refreshed", refreshToken="fake-gw-rotated", expiresIn=7200)],
+        })
+        with patch.object(auth, "_oidc", side_effect=AssertionError("must not call OIDC when gateway refresh works")), \
+             patch.object(module.time, "time", return_value=1500.0), \
+             redirect_stderr(io.StringIO()):
+            self.assertTrue(auth.refresh_session())
+        call = auth.session.request.call_args
+        self.assertEqual(call.args, ("POST", "https://fap-proxy.fpt.edu.vn/MyFAP/RefreshToken"))
+        self.assertEqual(call.kwargs["params"], {})
+        self.assertEqual(call.kwargs["json"], {"refreshToken": "fake-gw-refresh"})
+        self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer fake-v2-old")
+        self.assertEqual(call.kwargs["headers"]["CampusCode"], "TEST")
+        stored = self.stored()
+        self.assertEqual(stored["authen_key"], "fake-v2-refreshed")
+        self.assertEqual(stored["fap_refresh_token"], "fake-gw-rotated")
+        self.assertEqual(stored["fap_expires_at"], 8700.0)
+
+    def test_v2_refresh_falls_back_to_oidc_when_gateway_refresh_fails(self):
+        for failure in (
+            response({"errorMessage": "APP_CHECK_FAILED"}, 403),
+            response(None, 401),
+            response({}, 503),
+        ):
+            with self.subTest(status=failure.status_code):
+                saved = {
+                    **self.stored(),
+                    "api_version": "v2",
+                    "authen_key": "fake-v2-old",
+                    "fap_refresh_token": "fake-gw-refresh",
+                    "fap_expires_at": 2000.0,
+                }
+                self.path.write_text(json.dumps(saved), encoding="utf-8")
+                auth = self.target()
+                self.assertTrue(auth.load_session())
+                auth.session.request.side_effect = [
+                    failure,
+                    response({"code": 200, "data": [identity(authenKey="fake-v2-from-oidc", refreshToken="fake-gw-new", expiresIn=3600)]}),
+                ]
+                oidc = Mock()
+                oidc.request_token.return_value = {"access_token": "fake-new-access", "refresh_token": "fake-new-oidc-refresh"}
+                oidc.validate_tokens.return_value = None
+                with patch.object(auth, "_oidc", return_value=oidc), redirect_stderr(io.StringIO()):
+                    self.assertTrue(auth.refresh_session())
+                self.assertEqual([c.args[1].rsplit("/", 1)[-1] for c in auth.session.request.call_args_list],
+                                 ["RefreshToken", "AuthenticationByFeId"])
+                oidc.request_token.assert_called_once()
+                self.assertEqual(self.stored()["authen_key"], "fake-v2-from-oidc")
+                self.assertEqual(self.stored()["fap_refresh_token"], "fake-gw-new")
+
+    def test_logout_default_stays_local_only_and_revoke_calls_server_best_effort(self):
+        saved = {
+            **self.stored(),
+            "api_version": "v2",
+            "authen_key": "fake-v2-key",
+            "fap_refresh_token": "fake-gw-refresh",
+        }
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        auth_local = self.target()
+        with patch.object(auth_local.store, "read", side_effect=AssertionError("default logout must not read JSON")):
+            self.assertTrue(auth_local.logout())
+        self.assertFalse(self.path.exists())
+        auth_local.session.request.assert_not_called()
+
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        auth_revoke = module.MyFapAuth(session_file=self.path, timeout=10.0)
+        auth_revoke.session.request = Mock(return_value=response({"code": 200, "data": True}))
+        self.assertTrue(auth_revoke.logout(revoke=True))
+        self.assertFalse(self.path.exists())
+        call = auth_revoke.session.request.call_args
+        self.assertEqual(call.args, ("POST", "https://fap-proxy.fpt.edu.vn/MyFAP/Logout"))
+        self.assertEqual(call.kwargs["json"], {"refreshToken": "fake-gw-refresh"})
+        self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer fake-v2-key")
+        self.assertLessEqual(call.kwargs["timeout"], 4.0)
+
+        self.path.write_text("{corrupt-json", encoding="utf-8")
+        auth_corrupt = module.MyFapAuth(session_file=self.path)
+        auth_corrupt.session.request = Mock()
+        with redirect_stderr(io.StringIO()):
+            self.assertTrue(auth_corrupt.logout(revoke=True))
+        self.assertFalse(self.path.exists())
+        auth_corrupt.session.request.assert_not_called()
+
+        self.path.write_text(json.dumps(saved), encoding="utf-8")
+        auth_net_fail = module.MyFapAuth(session_file=self.path)
+        auth_net_fail.session.request = Mock(side_effect=module.requests.Timeout("PRIVATE_SECRET"))
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertTrue(auth_net_fail.logout(revoke=True))
+        self.assertFalse(self.path.exists())
+        self.assertNotIn("PRIVATE_SECRET", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

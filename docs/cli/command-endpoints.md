@@ -44,6 +44,8 @@ Ba giai đoạn trên theo mục Phase 4–6 trong `PLAN.md` và `PLAN-PHASES.md
 | `info student` | `GetStudentById` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/GetStudentById` | `https://fap-proxy.fpt.edu.vn/MyFAP/GetStudentById` | Student/read; live v2/HN 200/200 trước và sau refresh |
 | `info campus` | `GetCampusInfo` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/GetCampusInfo` | `https://fap-proxy.fpt.edu.vn/MyFAP/GetCampusInfo` | Student/read; live v2/HN 200/200 |
 | `other fee` | `GeFeeByRoll` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/GeFeeByRoll` | `https://fap-proxy.fpt.edu.vn/MyFAP/GeFeeByRoll` | V2/HN live 200/200, data không rỗng; chưa đối chiếu schema nghiệp vụ. V1/APHL HTTP 404 ngày 19/10 |
+| `other tuition-notice` | `GetTuitionNotice` | Không hỗ trợ / GET | — | `https://fap-proxy.fpt.edu.vn/MyFAP/GetTuitionNotice` | Build 34 v2-only; query `rollNumber` (header `CampusCode`); **chưa kiểm chứng live** |
+| `other rating list` | `GetStudentRate` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/GetStudentRate` | `https://fap-proxy.fpt.edu.vn/MyFAP/GetStudentRate` | V1/APHL live 200/200 list rỗng; build 34 mở read trên v2 (query `rollNumber`, header `CampusCode`); **v2 chưa kiểm chứng live** |
 | `other subjects` | `GetSubjets` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/GetSubjets` | `https://fap-proxy.fpt.edu.vn/MyFAP/GetSubjets` | Student/read; live v2/HN 200/200; timeout tối thiểu 30 giây |
 | `other feedback` | `CheckOpenFeedBack` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/CheckOpenFeedBack` | `https://fap-proxy.fpt.edu.vn/MyFAP/CheckOpenFeedBack` | Chỉ kiểm tra/read, không submit feedback; live v2/HN 200/200, data boolean |
 | `other feedbacks` | `GetStudentFeedbacks` | Không hỗ trợ / GET | — | `https://fap-proxy.fpt.edu.vn/MyFAP/GetStudentFeedbacks` | Phase 6 mở rộng, v2-only; query `CampusCode`, `rollNumber`; live 200/200 list rỗng, item schema chưa positive |
@@ -53,7 +55,9 @@ Ba giai đoạn trên theo mục Phase 4–6 trong `PLAN.md` và `PLAN-PHASES.md
 | `transcript`, `transcript --pretty` | `AcademicTranscript` | GET / GET | `https://api.fpt.edu.vn/fap/api/MyFAP/AcademicTranscript` | `https://fap-proxy.fpt.edu.vn/MyFAP/AcademicTranscript` | Phase 6; live v2/HN 200/200 data HTML string; `--pretty` parse 2 bảng (49+2 dòng trên tài khoản kiểm chứng) thành JSON keyed theo header từng bảng |
 | `doctor --api-version v2 --online` | `GetApiActive`, `GetVersion` | Không hỗ trợ / POST bootstrap | — | `https://fap-proxy.fpt.edu.vn/MyFAP/GetApiActive`, `https://fap-proxy.fpt.edu.vn/MyFAP/GetVersion` | Phase 6 mở rộng: probe `api_active` boolean và `backend_version` chuỗi ngắn; GET với GetVersion bị 405, POST body `{}` đạt 200; không xác nhận session/campus tài khoản |
 
-`version` và `--help` không cần API. `logout` chỉ xóa session local, không phải request logout FEID/FAP. Các command export JSON/ICS/pretty dùng cùng endpoint dữ liệu, không tạo route mới.
+| `logout --revoke`, `refresh` (v2 gateway) | `Logout`, `RefreshToken` | Không hỗ trợ / POST | — | `https://fap-proxy.fpt.edu.vn/MyFAP/Logout`, `https://fap-proxy.fpt.edu.vn/MyFAP/RefreshToken` | Build 34; `RefreshToken` là fast-path trước FEID OIDC fallback; `logout` mặc định vẫn chỉ xóa local; **chưa kiểm chứng live** |
+
+`version` và `--help` không cần API. `logout` mặc định chỉ xóa session local (không gọi HTTP); dùng `myfap logout --revoke` khi muốn gửi best-effort `POST /MyFAP/Logout` cho phiên v2 trước khi xóa file. Các command export JSON/ICS/pretty dùng cùng endpoint dữ liệu, không tạo route mới.
 
 **Hiệu chỉnh method handshake CLI:** `myfap/auth.py` dùng POST JSON token và Bearer cho cả v1/v2; live v1/APHL ngày 24/10 cũng quan sát POST thành công. GET/query là caller legacy trong APK, không phải method CLI hiện tại. Bảng này mô tả CLI; không coi nó là hợp đồng request byte-for-byte của app.
 
@@ -85,7 +89,7 @@ Không chạy lại v1 trong lượt này. Kết quả v2 không đóng ba findi
 | Courses / subjects theo kỳ / training | `GetCourseOfSemester`, `GetSubjectBySemester`, `GetDiemphongtrao` | Phase 6; phải giữ đúng case từng query |
 | Balance / tìm news / ảnh | `GetBalance`, `SearchNews`, `RetriveImage` | Phase 6; chưa có command tương ứng |
 | Doctor / kiểm version backend | `GetApiActive`, `GetVersion` | Đã mở cho `doctor --online` (24/10/2026): `GetApiActive` + `GetVersion` POST bootstrap; GET với GetVersion bị 405, route v1 404 |
-| Rating / push | `GetStudentRate`, `AddRate`, `UpdateTokedevices`, `UpdateTokenDonor` | Chưa mở CLI; phân biệt stub v2 và GET ghi; cần schema, xác nhận và không retry ghi |
+| Rating / push | `AddRate`, `UpdateTokedevices`, `UpdateTokenDonor` | `GetStudentRate` đã mở read cho v1/v2 (`other rating list`); `AddRate` build 34 đổi sang JSON body `{id, rateValue, rateComment}`; `AddRate`/push vẫn gate chờ schema positive và xác nhận ghi |
 | Feedback đầy đủ | `GetStudentFeedbacks`, `GetStudentFeedbackForm`, `SubmitStudentFeedback` | `GetStudentFeedbacks` đã mở `other feedbacks` v2-only (envelope live, item chưa positive); Form chờ feedbackId thật, Submit vẫn gate |
 | Google/donor/employee, FEID server-code exchange | Các flow tương ứng trong inventory | TODO riêng; không suy hỗ trợ chỉ từ route có trong APK |
 

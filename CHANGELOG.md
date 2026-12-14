@@ -1,5 +1,20 @@
 # Lịch sử thay đổi
 
+## [Unreleased]
+
+### API v2 theo myFAP Android 2.0.9 (build 34) — chưa kiểm chứng live
+
+- Thêm lệnh `myfap other tuition-notice` gọi `GET /MyFAP/GetTuitionNotice` trên proxy API v2 (query `rollNumber`, header `CampusCode`, giữ nguyên envelope phản hồi).
+- Mở khóa `myfap other rating list` (`GetStudentRate`) trên API v2 sau khi build 34 gỡ trạng thái stub (query `rollNumber`, header `CampusCode`).
+- Mở rộng nhận diện hết phiên ứng dụng `code == "201"` kèm `message == "Token invalid"` cho các request đọc có xác thực trên API v2 (bên cạnh v1).
+- Hỗ trợ tùy chọn vòng đời phiên gateway v2: lưu `fap_refresh_token`/`fap_expires_at` từ `AuthenticationByFeId`, ưu tiên fast-path `POST /MyFAP/RefreshToken` kèm fallback tự động về FEID OIDC nếu lỗi hoặc bị App Check từ chối, và thêm cờ `myfap logout --revoke` gọi best-effort `POST /MyFAP/Logout` (mặc định `logout` vẫn chỉ xóa local offline).
+- Đồng bộ tài liệu gate cho contract `AddRate` mới ở build 34 (`POST` JSON body `{id, rateValue, rateComment}`); chưa mở lệnh ghi.
+
+### Quy trình phát hành PyPI
+
+- Rút gọn `publish.yml` và `testpypi.yml`: bỏ job `preflight` trùng lặp để gộp xác minh manifest + đối chiếu PyPI trực tiếp trong job `publish`, và thu gọn job hậu kiểm `verify` xuống 1 runner `ubuntu-latest` / Python `3.11` (do `ci.yml` đã smoke đủ matrix OS/Python trước đó).
+- Sửa `scripts/smoke_index.py` để xác minh đồng thời cả PyPI JSON API lẫn Simple API (PEP 691) trước khi chạy `pip install` (khắc phục lỗi race cache CDN giữa hai endpoint), nâng giới hạn retry mặc định trên workflow lên `--attempts 10 --delay 15` và hiển thị tên bước lỗi an toàn.
+
 ## [0.2.1] - Chưa phát hành
 
 ### API và dữ liệu

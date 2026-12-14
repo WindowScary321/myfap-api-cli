@@ -132,6 +132,10 @@ class VersionedApiTests(unittest.TestCase):
                 {"IsPaid": True, "invoice": "FAKE-PAID", "amount": 1000},
                 {"IsPaid": False, "invoice": "FAKE-UNPAID", "amount": "2000.50"},
             ]),
+            (api.MyFapOther, "get_tuition_notice", (), "GetTuitionNotice", {"rollNumber": "TEST+ROLL"}, {
+                "tuitionDue": 1000, "paymentDeadline": "2026-12-31", "overpaidAmount": None, "insufficientBalance": True,
+            }),
+            (api.MyFapOther, "get_ratings", (), "GetStudentRate", {"rollNumber": "TEST+ROLL"}, []),
             (api.MyFapOther, "get_subjects", (), "GetSubjets", {"CampusCode": "TEST"}, []),
         )
         for cls, method, args, operation, query, data in cases:
@@ -245,6 +249,8 @@ class VersionedApiTests(unittest.TestCase):
     def test_v2_read_retries_once_for_each_expiry_signal_with_fresh_key(self):
         cases = (
             response(status=401), response({"code": 401}), response({"errorMessage": "Unauthorized"}),
+            response({"code": 201, "message": "Token invalid", "data": None}),
+            response({"code": "201", "message": "Token invalid", "data": None}),
         )
         for expired in cases:
             with self.subTest(expired=expired.status_code):
@@ -282,7 +288,8 @@ class VersionedApiTests(unittest.TestCase):
 
     def test_v2_failures_do_not_refresh_or_fall_back(self):
         cases = (
-            response({"code": 201, "message": "Token invalid", "data": None}),
+            response({"code": 201, "data": None}),
+            response({"code": 201, "message": "Other error", "data": None}),
             response({"code": 401}, 403), response({"errorMessage": "APP_CHECK_FAILED"}, 401),
             response(status=503), requests.Timeout("PRIVATE_SENTINEL"),
         )
@@ -303,6 +310,14 @@ class VersionedApiTests(unittest.TestCase):
             api.MyFapEssential(self.auth).get_campuses()
         self.session.post.assert_called_once()
         self.auth.refresh_session.assert_not_called()
+
+    def test_tuition_notice_is_rejected_on_v1_before_http(self):
+        legacy = SimpleNamespace(session=self.session, campus="TEST", api_version="v1", mssv="TEST+ROLL",
+                                 authen_key="FAKE_KEY", ensure_bound=Mock())
+        with self.assertRaises(api.ApiError):
+            api.MyFapOther(legacy).get_tuition_notice()
+        self.session.get.assert_not_called()
+        self.session.post.assert_not_called()
 
 
 if __name__ == "__main__":

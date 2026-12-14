@@ -2,7 +2,7 @@
 
 Tài liệu này ghi lại adapter v2 và phạm vi các route còn lại. CLI mặc định v2 khi chưa có session; xem [thứ tự chọn version](api-versions.md) và quy tắc tương thích session cũ. Module transport không tự dò phiên bản, refresh session hoặc diễn giải JSON response.
 
-Hợp đồng GET đã được cập nhật theo APK **2.0.7/build 32**; xem [bằng chứng và giới hạn nghiệm thu](../discovery/build32-verification.md). Nguồn `module_599.js` bên dưới thuộc build 31. Ma trận route ghi rõ những query đã đổi.
+Hợp đồng đã được đồng bộ theo APK **2.0.7/build 32** (lượt nghiệm thu ngày 18/11/2026 tại [báo cáo build 32](../discovery/build32-verification.md)) và cập nhật tiếp theo APK **2.0.9/build 34** (chỉ phân tích tĩnh, **chưa kiểm chứng live**). Nguồn `module_599.js` bên dưới thuộc build 31. Ma trận route ghi rõ những query, endpoint và luồng phiên đã đổi.
 
 ## Transport và operation đã hỗ trợ
 
@@ -12,7 +12,9 @@ Hợp đồng GET đã được cập nhật theo APK **2.0.7/build 32**; xem [b
 |---|---|---|---|---|---|---|---|---|
 | `GetAllActiveCampus` | v2/public/bootstrap | POST `/MyFAP/GetAllActiveCampus` | `{}` | `{}` | Credential bootstrap | `HN` | Đọc bootstrap; không refresh/retry | `module_599.js:580,843-861` |
 | `GetApiActive` | v2/public/diagnostic | POST `/MyFAP/GetApiActive` | `{}` | `{}` | Credential bootstrap | `HN` | Đọc chẩn đoán; không refresh/retry | `module_599.js:1315,843-861` |
-| `AuthenticationByFeId` | v2/student/login | POST `/MyFAP/AuthenticationByFeId` | `{}` | `{"token": <FEID access token>}` | FEID access token | Campus đang handshake | Handshake; auth điều phối phục hồi, transport không replay | `module_599.js:52-58,984-1008` |
+| `AuthenticationByFeId` | v2/student/login | POST `/MyFAP/AuthenticationByFeId` | `{}` | `{"token": <FEID access token>}` *(APK 2.0.9 thêm optional `device`)* | FEID access token | Campus đang handshake | Handshake; lưu thêm `refreshToken`/`expiresIn` gateway nếu có | `module_599.js:52-58`; APK build 34 `fn#7535` |
+| `RefreshToken` | v2/student/session | POST `/MyFAP/RefreshToken` | `{}` | `{"refreshToken": <FAP refresh token>}` *(APK 2.0.9 thêm optional `device`)* | FAP key hiện tại | Campus của binding | Fast-path làm mới phiên trước khi fallback sang FEID OIDC | APK build 34 `fn#7730` |
+| `Logout` | v2/student/session | POST `/MyFAP/Logout` | `{}` | `{"refreshToken": <FAP refresh token>}` | FAP key hiện tại | Campus của binding | Thu hồi phiên phía server (`logout --revoke`, timeout ≤ 4s) | APK build 34 `fn#7742` |
 | `GetSemester` | v2/student/semesters | GET `/MyFAP/GetSemester` | `{}` | Không có | FAP key của binding v2 | Campus của binding | Đọc; refresh/retry tối đa một lần khi expiry rõ | `module_599.js:153-158,898-919` |
 | `GetActivityStudent` | v2/student/schedule | GET `/MyFAP/GetActivityStudent` | `CampusCode`, `rollNumber`, `Semester` | Không có | FAP key của binding v2 | Campus của binding, khớp query | Đọc; refresh/retry tối đa một lần khi expiry rõ | `module_599.js:294-300,898-919` |
 
@@ -37,7 +39,7 @@ Các route trên cùng dùng base URL `https://fap-proxy.fpt.edu.vn/MyFAP/`. Hea
 | Operation | Method | Trạng thái adapter | Ghi chú contract |
 |---|---:|---|---|
 | `AuthenticationByGoogleAccessToken` | `POST` | unsupported | Body token, chưa có luồng CLI tương ứng |
-| `AuthenticationByFeId` | `POST` | supported | FEID token trong body và Bearer header |
+| `AuthenticationByFeId` | `POST` | supported | FEID token trong body và Bearer header; build 34 trả thêm `refreshToken`/`expiresIn` và tùy chọn gắn `device` |
 | `AuthenticationByFeIdCode` | `POST` | unsupported | Nhánh code exchange của app đang tắt |
 | `GetStudentById` | `GET` | supported | Query `CampusCode`, `rollNumber` |
 | `RetriveImage` | `GET` | supported | Phase 6: photo JSON opaque; không fetch/decode ảnh |
@@ -58,12 +60,13 @@ Các route trên cùng dùng base URL `https://fap-proxy.fpt.edu.vn/MyFAP/`. Hea
 | `GetStudentAttendances` | `GET` | supported | Query `CampusCode`, `Semester`, `rollNumber` |
 | `GetCourseAttendance` | `GET` | supported | V2 đổi chữ hoa; query có `SubjectCode`, `ClassName` |
 | `GeFeeByRoll` | `GET` | supported | Query `CampusCode`, `rollNumber` |
+| `GetTuitionNotice` | `GET` | supported | Build 34: query `rollNumber` (không `CampusCode` ở query; giữ ở header); **chưa kiểm chứng live** |
 | `GetBalance` | `GET` | supported | Phase 6: query `CampusCode`, `rollNumber`; giữ payload, không diễn giải nợ |
 | `GetTop10News` | `GET` | supported | Query `CampusCode`, `type` |
 | `SearchNews` | `GET` | supported | Phase 6: query `CampusCode`, `type`, `keysearch` |
 | `GetApplication` | `GET` | supported | Build 32: query `CampusCode`, `rollNumber`, không `Authen` |
 | `CheckOpenFeedBack` | `GET` | supported | Build 32: query `CampusCode`, `rollNumber`, không `Authen` |
-| `AddRate` | `POST` | unsupported | Vẫn giữ query `Authen` theo app |
+| `AddRate` | `POST` | unsupported | Build 34 viết lại: query `rollNumber` (bỏ `Authen`/`rateid`); JSON body `{id, rateValue, rateComment}` (bắt buộc comment khi `<= 3` sao, tối đa `2500` ký tự) |
 | `UpdateTokedevices` | `GET` | unsupported | Query `CampusCode`, `Email`, `tokendevice` |
 | `GetNotificationByRoll` | `GET` | supported | Build 32: query `CampusCode`, `rollNumber`, không `Authen` |
 | `UpdateTokenDonor` | `GET` | unsupported | Donor flow |
@@ -76,15 +79,17 @@ Các route trên cùng dùng base URL `https://fap-proxy.fpt.edu.vn/MyFAP/`. Hea
 | `SubmitStudentFeedback` | `POST` | unsupported | Body nghiệp vụ |
 | `GetVersion` | `POST` | supported | Phase 6 mở rộng: caller APK dùng GET nhưng proxy trả 405 với GET; POST body `{}` bootstrap đã probe 24/10/2026; v1 đã 404 |
 | `GetApiActive` | `POST` | supported | Bootstrap chẩn đoán trạng thái proxy |
-| `GetStudentRate` | Không có | stub | APK export không có implementation request rõ ràng |
+| `GetStudentRate` | `GET` | supported | Build 34 bỏ stub ở v2: query `rollNumber` (không `CampusCode` ở query; giữ ở header); **chưa kiểm chứng live** |
+| `RefreshToken` | `POST` | supported | Build 34: JSON body `{"refreshToken"}` (APK gắn `X-Firebase-AppCheck` `limitedUse`); CLI dùng làm fast-path kèm fallback FEID OIDC; **chưa kiểm chứng live** |
+| `Logout` | `POST` | supported | Build 34: JSON body `{"refreshToken"}`, `logout --revoke` gọi best-effort; **chưa kiểm chứng live** |
 | `GetConnect` | Không có | stub | APK chỉ nối lại một đối tượng kết nối đã có |
 | `GetLoginDonor` | Không có | stub | APK trả trạng thái tạm, chưa có contract login donor |
 
-Sau nhóm đọc Phase 6 và đợt mở rộng endpoint 24/10/2026, ma trận có 31 operation được hỗ trợ trong code: 27 operation đọc, 3 bootstrap và 1 handshake. `doctor --api-version v2 --online` gọi `GetApiActive` rồi `GetVersion` bằng bootstrap, không xác nhận session hoặc campus tài khoản. Capability mới chưa đồng nghĩa đã nghiệm thu live; xem [coverage Phase 6](../discovery/phase6-coverage.md). Xem thêm [bảng hợp nhất command/method/URL v1 và v2](command-endpoints.md) để phân biệt capability trong adapter, command thực sự tồn tại và kết quả live.
+Sau nhóm cập nhật build 34, ma trận có **35 operation** được hỗ trợ trong code: 29 operation đọc, 3 bootstrap, 1 handshake và 2 quản lý phiên gateway (`RefreshToken`, `Logout`). `doctor --api-version v2 --online` gọi `GetApiActive` rồi `GetVersion` bằng bootstrap, không xác nhận session hoặc campus tài khoản. Capability mới chưa đồng nghĩa đã nghiệm thu live; xem [coverage Phase 6](../discovery/phase6-coverage.md). Xem thêm [bảng hợp nhất command/method/URL v1 và v2](command-endpoints.md) để phân biệt capability trong adapter, command thực sự tồn tại và kết quả live.
 
-Ở build 31, bảy route có query `Authen` là `CheckUpdateProfile`, `GetSemesterMark`, `GetApplication`, `CheckOpenFeedBack`, `AddRate`, `GetNotificationByRoll` và `GetNotificationByDonor` (`module_599.js:136,223,429,443,467,491,532`). Build 32 (`module_604.js`, fn#7514/7538/7594/7598/7614/7622) bỏ trường này ở cả sáu GET; POST `AddRate` giữ nguyên.
+Ở build 31, bảy route có query `Authen` là `CheckUpdateProfile`, `GetSemesterMark`, `GetApplication`, `CheckOpenFeedBack`, `AddRate`, `GetNotificationByRoll` và `GetNotificationByDonor` (`module_599.js:136,223,429,443,467,491,532`). Build 32 (`module_604.js`, fn#7514/7538/7594/7598/7614/7622) bỏ trường này ở cả sáu GET. Sang build 34 (`554_AlertMaintain.js`, `module_604.js`, `fn#7623/7644/7649/7730/7742`), APK thêm `GetTuitionNotice`, mở triển khai thật cho `GetStudentRate`, viết lại `AddRate` sang JSON body, bổ sung `RefreshToken`/`Logout`, và mở rộng phát hiện `code == "201"` + `message == "Token invalid"` cho v2.
 
-CLI áp dụng query mới cho năm GET đã hỗ trợ. FAP key của binding hiện tại vẫn dùng cho Bearer và Checksum; CLI chưa hỗ trợ `AddRate` hoặc donor. Route điểm danh chi tiết tiếp tục dùng alias v2 `GetCourseAttendance`; contract v1 giữ nguyên.
+CLI áp dụng query mới cho `GetTuitionNotice` và `GetStudentRate` (không đưa `CampusCode` vào query; giữ trong header), đồng thời chưa hỗ trợ ghi `AddRate` hoặc donor. Route điểm danh chi tiết tiếp tục dùng alias v2 `GetCourseAttendance`; contract v1 giữ nguyên.
 
 ## Giới hạn hiện tại
 

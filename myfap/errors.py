@@ -45,6 +45,10 @@ AUTHENTICATED_READ_OPERATIONS = frozenset({
     "GetActivityStudentByWeek",
     "getCourseAttendance", "GetApplication", "GetStudentById", "GetCampusInfo",
 })
+V2_AUTHENTICATED_READ_OPERATIONS = (
+    (AUTHENTICATED_READ_OPERATIONS - {"getCourseAttendance"})
+    | {"GetCourseAttendance", "GetStudentFeedbacks", "GetTuitionNotice"}
+)
 
 
 def _check_app_check(data):
@@ -68,12 +72,11 @@ def check_api_error(data, *, allow_survey_not_found=False, api_version="v1", ope
         raise ApiPayloadError("Mã trạng thái trong response API không hợp lệ.")
     if api_version == "v2" and code == "401":
         raise ApiSessionExpiredError()
-    if (
-        api_version == "v1"
-        and operation in AUTHENTICATED_READ_OPERATIONS
-        and code == "201"
-        and data.get("message") == "Token invalid"
-    ):
+    is_token_invalid_read = (
+        (api_version == "v1" and operation in AUTHENTICATED_READ_OPERATIONS)
+        or (api_version == "v2" and operation in V2_AUTHENTICATED_READ_OPERATIONS)
+    )
+    if is_token_invalid_read and code == "201" and data.get("message") == "Token invalid":
         # Retry only known FAP reads with an explicit application-level expiry.
         raise ApiSessionExpiredError(200)
     if "data" not in data:

@@ -105,7 +105,7 @@ app.add_typer(info_app, name="info")
 other_app = typer.Typer(help="Các chức năng phụ trợ khác (survey, feedback, fee...)")
 app.add_typer(other_app, name="other")
 
-rating_app = typer.Typer(help="Đánh giá dịch vụ; list hiện chỉ hỗ trợ API v1")
+rating_app = typer.Typer(help="Đánh giá dịch vụ")
 other_app.add_typer(rating_app, name="rating")
 
 state = {
@@ -279,11 +279,13 @@ def login(
         raise typer.Exit(code=1)
 
 @app.command()
-def logout():
+def logout(
+    revoke: bool = typer.Option(False, "--revoke", help="Gửi yêu cầu thu hồi refreshToken lên proxy v2 trước khi xóa session")
+):
     """Đăng xuất (Xóa session)"""
     auth = get_auth()
     try:
-        if auth.logout():
+        if auth.logout(revoke=revoke):
             err_console.print("[green]Đã xóa session thành công (Đăng xuất).[/green]")
         else:
             err_console.print("[yellow]Bạn chưa đăng nhập (không tìm thấy file session).[/yellow]")
@@ -706,7 +708,7 @@ def rating_list(
     output: Optional[str] = typer.Option(None, "--output", "-o", help="Thư mục xuất file"),
     stdout: bool = typer.Option(False, "--stdout", help="In JSON danh sách; không gửi đánh giá")
 ):
-    """Lấy danh sách đánh giá student/v1; v2 stub bị chặn trước HTTP."""
+    """Lấy danh sách đánh giá student (v1 và v2); chỉ đọc, không gửi đánh giá."""
     auth = require_auth("GetStudentRate")
     try:
         data = MyFapOther(auth).get_ratings()
@@ -813,6 +815,22 @@ def other_fee(
         save_output(data, filename, output, stdout)
     except Exception as e:
         err_console.print(f"[red]Lỗi: {e}[/red]")
+        raise typer.Exit(code=1)
+
+
+@other_app.command("tuition-notice")
+def other_tuition_notice(
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Thư mục xuất file"),
+    stdout: bool = typer.Option(False, "--stdout", help="In kết quả ra màn hình thay vì lưu file")
+):
+    """Lấy thông báo học phí (chỉ hỗ trợ API v2; schema live chưa kiểm chứng)"""
+    auth = require_auth("GetTuitionNotice")
+    other_client = MyFapOther(auth)
+    try:
+        data = other_client.get_tuition_notice()
+        save_output(data, "TuitionNotice.json", output, stdout)
+    except Exception as error:
+        err_console.print(f"[red]Lỗi: {error}[/red]")
         raise typer.Exit(code=1)
 
 @other_app.command("balance")
