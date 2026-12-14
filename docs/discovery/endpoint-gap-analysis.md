@@ -7,8 +7,8 @@ Quy tắc riêng tư: mọi probe live dưới đây là GET/POST chỉ đọc b
 ## Kết luận tổng quan
 
 - App có 82 route: 37 v1, 40 proxy v2, 1 survey, 4 OTA, 1 HEAD connectivity.
-- CLI hỗ trợ **toàn bộ operation đọc student của cả v1 lẫn v2** (26+1 read v2 sau đợt này, 29 route v1 tương ứng), survey riêng và handshake FEID, **ngoại trừ** `GetStudentFeedbackForm` (tiếp tục gate có chủ đích chờ `feedbackId` thực tế từ tài khoản có feedback mở, không đoán ID). Không có route đọc student khả dụng nào khác của app bị bỏ sót.
-- Sau đợt mở rộng này, adapter v2 có **31 operation**: 27 đọc, 3 bootstrap (`GetAllActiveCampus`, `GetApiActive`, `GetVersion`) và 1 handshake.
+- CLI hỗ trợ **toàn bộ operation đọc student của cả v1 lẫn v2** (`29` read v2 sau đợt đồng bộ build 34 — gồm `GetTuitionNotice` và `GetStudentRate`, `29` route v1 tương ứng), survey riêng và handshake FEID, **ngoại trừ** `GetStudentFeedbackForm` (tiếp tục gate có chủ đích chờ `feedbackId` thực tế từ tài khoản có feedback mở, không đoán ID). Không có route đọc student khả dụng nào khác của app bị bỏ sót.
+- Sau đợt đồng bộ build 34, adapter v2 có **35 operation**: 29 đọc, 3 bootstrap (`GetAllActiveCampus`, `GetApiActive`, `GetVersion`), 1 handshake (`AuthenticationByFeId`) và 2 quản lý phiên gateway (`RefreshToken`, `Logout`). Các endpoint mới từ build 34 hiện mới có bằng chứng tĩnh và fixture tổng hợp, **chưa kiểm chứng live**.
 
 ## Nhóm A — Read student từng gate, đã đủ bằng chứng và mở trong đợt này
 
@@ -20,7 +20,7 @@ Quy tắc riêng tư: mọi probe live dưới đây là GET/POST chỉ đọc b
 
 ## Nhóm B — Thao tác ghi đang gate có chủ đích
 
-`AddRate` (rating submit, checksum `rateid` v1 / query `Authen` v2), `UpdateTokedevices` (push register, v1 ký bằng email, token chỉ đọc từ file), `SubmitStudentFeedback` (body runtime). Theo quyết định ghi tại [todo](todo.md), tài khoản hiện tại không thể xác minh ack/schema thao tác ghi; gate và trình tự validate → preview → confirmation → auth giữ nguyên.
+`AddRate` (rating submit: checksum `rateid` v1; build 34 v2 chuyển sang JSON body `{id, rateValue, rateComment}`), `UpdateTokedevices` (push register, v1 ký bằng email, token chỉ đọc từ file), `SubmitStudentFeedback` (body runtime). Theo quyết định ghi tại [todo](todo.md), tài khoản hiện tại không thể xác minh ack/schema thao tác ghi; gate và trình tự validate → preview → confirmation → auth giữ nguyên.
 
 ## Nhóm C — Out of scope theo thiết kế CLI
 

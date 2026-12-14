@@ -6,9 +6,9 @@ Xem [release notes](../../CHANGELOG.md), [checklist Phase 5](../discovery/phase5
 
 ## 1. Quyết định phạm vi trước release
 
-Phiên bản chuẩn bị phát hành là `0.2.1`, mặc định v2 khi chưa có session; option `--api-version`, `MYFAP_API_VER` và binding session có thứ tự ưu tiên như [hướng dẫn chọn version](api-versions.md). CLI không fallback im lặng. Trước tag, maintainer phải xác nhận:
+Phiên bản chuẩn bị phát hành là `0.2.2`, mặc định v2 khi chưa có session; option `--api-version`, `MYFAP_API_VER` và binding session có thứ tự ưu tiên như [hướng dẫn chọn version](api-versions.md). CLI không fallback im lặng. Trước tag, maintainer phải xác nhận:
 
-- Chấp nhận phạm vi và known issues trong mục `0.2.1` của `CHANGELOG.md`, cùng các giới hạn còn áp dụng từ `0.2.0`.
+- Chấp nhận phạm vi và known issues trong mục `0.2.2` của `CHANGELOG.md`, cùng các giới hạn còn áp dụng từ `0.2.0` và `0.2.1`.
 - Ba finding v1 vẫn được ghi đúng: news/notification HTTP 200/body 201, fee HTTP 404 trên APHL; nguyên nhân chưa biết. Không gọi chúng là đã sửa, empty hợp lệ hoặc unsupported trên mọi campus.
 - Positive fee/survey được hoãn theo quyết định ngày 19/10/2026; schema live có dữ liệu vẫn chưa kiểm chứng. Việc hoãn không chặn chuyển Phase 5 nhưng không phải bằng chứng backend đạt.
 - Reader độc lập đã kiểm ICS (lịch học `schedule --ics` và lịch thi `exams --ics`); import vào ứng dụng lịch thật đã kiểm chứng. Theo quyết định ngày 23/10/2026, phát hành `v0.2.0` sau khi hoàn thiện và nghiệm thu phạm vi Phase 6 (toàn bộ read student v1+v2, doctor, transcript --pretty, exams --ics; các thao tác ghi mục 4–5 giữ gate do thiếu dữ liệu tài khoản).
@@ -38,7 +38,7 @@ Cấu hình sau cần được maintainer kiểm tra trực tiếp; file workflo
 ## 3. Chuẩn bị commit và tag
 
 1. Kiểm working tree sạch, PR chuẩn bị release đã merge và lấy `main`/tag mới nhất.
-2. Đối chiếu `[project].version`, root package trong `uv.lock`, CLI và artifact; tất cả phải là `0.2.1`. Bản `0.2.0` đã có release, không dùng lại tag hoặc version đó cho bản cập nhật này. Chỉ chạy `uv lock` khi metadata thực sự đổi, không sửa tay lockfile hoặc dùng `--upgrade` cho release thông thường.
+2. Đối chiếu `[project].version`, root package trong `uv.lock`, CLI và artifact; tất cả phải là `0.2.2`. Các bản `0.2.0` và `0.2.1` đã phát hành trên PyPI, không dùng lại tag hoặc version cũ cho bản cập nhật này. Chỉ chạy `uv lock` khi metadata thực sự đổi, không sửa tay lockfile hoặc dùng `--upgrade` cho release thông thường.
 3. Kiểm PyPI để biết version mục tiêu đã tồn tại hay chưa. Nếu version đã phát hành trước đó mà không phải đang phục hồi cùng release/artifact, dừng và để maintainer chọn version mới.
 4. Chạy regression, build, Twine, validator và cài artifact theo [hướng dẫn phát triển](development.md#kiểm-tra-trên-máy-local). Ghi commit, lệnh, exit code và các phần chưa kiểm chứng.
 5. Duyệt mục version trong `CHANGELOG.md`, coverage và quyết định phạm vi ở mục 1. Tag phải trỏ tới commit thuộc `origin/main`.
@@ -51,8 +51,8 @@ git switch main
 git pull --ff-only origin main
 git status --short --branch
 # Xác nhận version, notes, CI và phạm vi trước hai lệnh tiếp theo.
-git tag -a v0.2.1 -m "Phát hành myfap 0.2.1"
-git push origin v0.2.1
+git tag -a v0.2.2 -m "Phát hành myfap 0.2.2"
+git push origin v0.2.2
 ```
 
 Không dùng `--force`, không di chuyển/xóa tag để sửa một release đã upload. Stable pipeline chỉ nhận tag chuẩn `vX.Y.Z`, không nhận prerelease hoặc thành phần số có zero đứng đầu.
@@ -62,10 +62,9 @@ Không dùng `--force`, không di chuyển/xóa tag để sửa một release đ
 ```text
 push tag stable
   → validate tag/version/lockfile và commit thuộc origin/main
-  → reusable CI trên đúng SHA đã resolve
-  → đối chiếu artifact và trạng thái file trên PyPI
-  → Trusted Publishing chỉ những file còn thiếu
-  → kiểm cài từ PyPI trên matrix
+  → reusable CI trên đúng SHA đã resolve (source + build + artifact smoke)
+  → verify manifest, đối chiếu PyPI và Trusted Publishing chỉ những file còn thiếu
+  → kiểm cài từ PyPI (JSON API + Simple API PEP 691) trên ubuntu-latest / Python 3.11
   → tạo hoặc hoàn tất GitHub Release
 ```
 
@@ -89,14 +88,14 @@ Preflight đọc JSON metadata của đúng version trên PyPI và đối chiế
 | Có đủ file, tất cả đúng hash | Bỏ qua upload, tiếp tục smoke/release |
 | Có file lạ hoặc hash không khớp | Dừng; không ghi đè, không bỏ qua lỗi |
 
-Job có quyền publish chỉ tải artifact, kiểm inventory/hash bằng verifier inline, đọc lại metadata index rồi gọi action Trusted Publishing. Việc đọc lại ngay trước upload là bắt buộc khi rerun job thất bại: output preflight của lần trước có thể đã cũ nếu server nhận được một phần hoặc toàn bộ file. File đã có đúng hash được loại khỏi thư mục upload; nếu không còn file thiếu thì bỏ qua action upload. Metadata lỗi hoặc hash xung đột phải dừng. Không checkout hoặc chạy mã nguồn dự án trong job này. Không bật `skip-existing` để che xung đột. Concurrency theo tag và không hủy publish đang chạy.
+Job có quyền publish tự tải artifact, chạy **một bước inline duy nhất** kiểm `VERSION == CI_VERSION`, inventory/hash `SHA256SUMS`, đọc JSON metadata đúng version trên PyPI và chỉ copy các file còn thiếu sang `upload/` trước khi gọi action Trusted Publishing. Nếu tất cả file đã có đúng hash trên index thì bước upload bị bỏ qua (`publish_required=false`). Metadata lỗi hoặc hash xung đột phải dừng. Không checkout hoặc chạy mã nguồn dự án trong job này. Không bật `skip-existing` để che xung đột. Concurrency theo tag và không hủy publish đang chạy.
 
 ### Kiểm sau upload
 
-- Job verify không có OIDC, giới hạn 15 phút, chạy Ubuntu/Windows × Python 3.9/3.11.
-- Chờ index tối đa 6 lần, cách nhau 10 giây. Retry dành cho độ trễ xuất hiện package trên index; lỗi dependency, metadata, CLI hoặc hash không được coi là index chưa sẵn sàng.
+- Vì reusable `ci.yml` đã cài thử wheel và sdist trên cả 4 tổ hợp Ubuntu/Windows × Python 3.9/3.11 ngay trước khi upload, job `verify` sau publish chạy gọn trên **1 runner `ubuntu-latest` / Python `3.11`**, không có OIDC, giới hạn 15 phút.
+- `scripts/smoke_index.py` chờ tối đa 10 lần, cách nhau 15 giây (trần cấu hình tối đa 12 lần) và xác nhận **cả JSON API (`/pypi/myfap/<version>/json`) lẫn Simple API PEP 691 (`/simple/myfap/`)** đã hiển thị đủ wheel và sdist khớp SHA-256 trước khi chạy `pip install` (tránh lệch cache CDN khiến Ubuntu fail sớm).
 - Cài đúng `myfap==X.Y.Z` trong venv sạch ngoài checkout, không cache, chỉ dùng `https://pypi.org/simple/`; loại bỏ cấu hình extra index và đường dẫn import bên ngoài.
-- Chạy `pip check`, đối chiếu metadata/version CLI và `myfap --help`. Không đăng nhập FEID hoặc gọi API FAP trong post-publish smoke.
+- Chạy `pip check`, đối chiếu metadata/version CLI và `myfap --help`. Không đăng nhập FEID hoặc gọi API FAP trong post-publish smoke. Lỗi ở từng bước báo tên bước an toàn (như `install`, `check`, `version`) mà không lộ output của `pip`.
 
 ### GitHub Release
 

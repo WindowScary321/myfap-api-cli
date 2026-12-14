@@ -89,10 +89,29 @@ class ApiErrorPolicyTests(unittest.TestCase):
                 self.assertEqual(caught.exception.status_code, 401)
 
     def test_v2_has_explicit_body_expiry_signals(self):
-        for body in ({"code": 401, "data": None}, {"code": "401", "data": None}, {"code": 401}, {"errorMessage": "Unauthorized"}, {"code": 200, "data": [], "errorMessage": "Unauthorized"}):
+        for body in (
+            {"code": 401, "data": None}, {"code": "401", "data": None}, {"code": 401}, {"errorMessage": "Unauthorized"},
+            {"code": 200, "data": [], "errorMessage": "Unauthorized"},
+            {"code": 201, "message": "Token invalid", "data": None},
+            {"code": "201", "message": "Token invalid"},
+        ):
             with self.subTest(body=body):
                 with self.assertRaises(api.ApiSessionExpiredError):
                     api.read_response(response(body), api_version="v2", operation="GetSemester")
+        for operation in ("GetCourseAttendance", "GetStudentFeedbacks", "GetTuitionNotice", "GetStudentRate"):
+            with self.subTest(operation=operation):
+                with self.assertRaises(api.ApiSessionExpiredError) as caught:
+                    api.read_response(response({"code": 201, "message": "Token invalid", "data": None}),
+                                      api_version="v2", operation=operation)
+                self.assertEqual(caught.exception.status_code, 200)
+                with self.assertRaises(api.ApiOperationError):
+                    api.read_response(response({"code": 201, "message": "Token Invalid", "data": None}),
+                                      api_version="v2", operation=operation)
+        for operation in ("GetAllActiveCampus", "GetWeekByDate", "AuthenticationByFeId", "RefreshToken", "Logout"):
+            with self.subTest(non_read_operation=operation):
+                with self.assertRaises(api.ApiOperationError):
+                    api.read_response(response({"code": 201, "message": "Token invalid", "data": None}),
+                                      api_version="v2", operation=operation)
 
     def test_v1_unauthorized_text_is_not_a_verified_expiry_contract(self):
         with self.assertRaises(api.ApiPayloadError):

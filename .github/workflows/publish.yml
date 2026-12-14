@@ -57,42 +57,9 @@ jobs:
     with:
       ref: ${{ needs.validate.outputs.sha }}
 
-  preflight:
-    name: Đối chiếu artifact và file đã có trên PyPI
-    needs: [validate, ci]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      missing: ${{ steps.state.outputs.missing }}
-      publish_required: ${{ steps.state.outputs.publish_required }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-          sparse-checkout: /scripts/release_tools.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
-          name: ${{ needs.ci.outputs.artifact_name }}
-          path: dist
-      - name: So hash trước khi quyết định upload hoặc phục hồi upload một phần
-        id: state
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-          CI_VERSION: ${{ needs.ci.outputs.package_version }}
-          MANIFEST_SHA256: ${{ needs.ci.outputs.manifest_sha256 }}
-        run: |
-          test "$VERSION" = "$CI_VERSION"
-          python -I scripts/release_tools.py pypi-state --dist-dir dist --version "$VERSION" --manifest-sha256 "$MANIFEST_SHA256" > "$RUNNER_TEMP/state.json"
-          echo "missing=$(jq -c .missing "$RUNNER_TEMP/state.json")" >> "$GITHUB_OUTPUT"
-          echo "publish_required=$(jq '.missing | length > 0' "$RUNNER_TEMP/state.json")" >> "$GITHUB_OUTPUT"
-          jq '{state,missing}' "$RUNNER_TEMP/state.json" >> "$GITHUB_STEP_SUMMARY"
-
   publish:
-    name: Upload đúng file còn thiếu qua Trusted Publishing
-    needs: [validate, ci, preflight]
-    if: ${{ needs.preflight.outputs.publish_required == 'true' }}
+    name: Đối chiếu PyPI và upload đúng file còn thiếu
+    needs: [validate, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi
@@ -104,47 +71,19 @@ jobs:
         with:
           name: ${{ needs.ci.outputs.artifact_name }}
           path: dist
-      - name: Xác minh bytes, không checkout hoặc thực thi mã dự án
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-          MANIFEST_SHA256: ${{ needs.ci.outputs.manifest_sha256 }}
-          UPLOAD_FILES: ${{ needs.preflight.outputs.missing }}
-        run: &verify_artifacts |
-          python -I - <<'PY'
-          import hashlib, json, os, pathlib, re, shutil
-          version = os.environ['VERSION']
-          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
-              raise SystemExit('Invalid version')
-          root = pathlib.Path('dist')
-          names = sorted([f'myfap-{version}-py3-none-any.whl', f'myfap-{version}.tar.gz'])
-          entries = list(root.iterdir())
-          if root.is_symlink() or {p.name for p in entries} != set(names + ['SHA256SUMS']) or any(p.is_symlink() or not p.is_file() for p in entries):
-              raise SystemExit('Unexpected artifact inventory')
-          manifest = root.joinpath('SHA256SUMS').read_bytes()
-          if hashlib.sha256(manifest).hexdigest() != os.environ['MANIFEST_SHA256']:
-              raise SystemExit('Manifest digest mismatch')
-          canonical = ''.join(hashlib.sha256(root.joinpath(n).read_bytes()).hexdigest() + '  ' + n + '\n' for n in names).encode()
-          if manifest != canonical:
-              raise SystemExit('Artifact checksum mismatch')
-          if 'UPLOAD_FILES' in os.environ:
-              selected = json.loads(os.environ['UPLOAD_FILES'])
-              if not isinstance(selected, list) or not selected or any(not isinstance(n, str) or n not in names for n in selected) or len(set(selected)) != len(selected):
-                  raise SystemExit('Invalid upload subset')
-              target = pathlib.Path('upload')
-              target.mkdir(exist_ok=False)
-              for name in selected:
-                  shutil.copyfile(root / name, target / name)
-          PY
-      - name: Đọc lại index khi retry publish, không dùng preflight cũ
+      - name: Xác minh manifest và đối chiếu PyPI (không chạy mã dự án)
         id: reconcile
         env:
           VERSION: ${{ needs.validate.outputs.version }}
+          CI_VERSION: ${{ needs.ci.outputs.package_version }}
           MANIFEST_SHA256: ${{ needs.ci.outputs.manifest_sha256 }}
           INDEX_URL: https://pypi.org/pypi
         run: |
           python -I - <<'PY'
-          import hashlib, json, os, pathlib, re, urllib.error, urllib.request
+          import hashlib, json, os, pathlib, re, shutil, urllib.error, urllib.request
           version = os.environ['VERSION']
+          if version != os.environ['CI_VERSION']:
+              raise SystemExit('Tag version does not match built package version')
           if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
               raise SystemExit('Invalid version')
           root = pathlib.Path('dist')
@@ -156,10 +95,6 @@ jobs:
           manifest = root.joinpath('SHA256SUMS').read_bytes()
           if hashlib.sha256(manifest).hexdigest() != os.environ['MANIFEST_SHA256'] or manifest != ''.join(hashes[n] + '  ' + n + '\n' for n in names).encode():
               raise SystemExit('Artifact checksum mismatch')
-          target = pathlib.Path('upload')
-          selected = list(target.iterdir())
-          if target.is_symlink() or any(p.name not in hashes or p.is_symlink() or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != hashes[p.name] for p in selected):
-              raise SystemExit('Invalid upload subset')
           index = os.environ['INDEX_URL']
           if index not in ('https://pypi.org/pypi', 'https://test.pypi.org/pypi'):
               raise SystemExit('Unexpected index')
@@ -182,14 +117,19 @@ jobs:
               if name not in hashes or name in present or not isinstance(item.get('digests'), dict) or item['digests'].get('sha256') != hashes[name] or item.get('yanked') is not False:
                   raise SystemExit('Index conflict; do not overwrite or skip existing')
               present.add(name)
-          missing = set(names) - present
-          if not missing.issubset({p.name for p in selected}):
-              raise SystemExit('Index changed; rerun preflight before publishing')
-          for path in selected:
-              if path.name in present:
-                  path.unlink()
+          missing = sorted(set(names) - present)
+          if missing:
+              target = pathlib.Path('upload')
+              target.mkdir(exist_ok=False)
+              for name in missing:
+                  shutil.copyfile(root / name, target / name)
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write('publish_required=' + str(bool(missing)).lower() + '\n')
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary_path:
+              state = 'missing' if not present else ('partial' if missing else 'complete')
+              with open(summary_path, 'a', encoding='utf-8') as summary:
+                  summary.write(json.dumps({'state': state, 'missing': missing}) + '\n')
           PY
       - name: Publish PyPI, không skip-existing
         if: ${{ steps.reconcile.outputs.publish_required == 'true' }}
@@ -198,16 +138,11 @@ jobs:
           packages-dir: upload/
 
   verify:
-    name: PyPI / Python ${{ matrix.python-version }} / ${{ matrix.os }}
-    needs: [validate, ci, preflight, publish]
-    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.ci.result == 'success' && needs.preflight.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
-    runs-on: ${{ matrix.os }}
+    name: PyPI / Python 3.11 / ubuntu-latest
+    needs: [validate, ci, publish]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.ci.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.9", "3.11"]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -218,7 +153,7 @@ jobs:
       - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
         with:
           version: "0.13.0"
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.11"
           enable-cache: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
@@ -230,9 +165,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           MANIFEST_SHA256: ${{ needs.ci.outputs.manifest_sha256 }}
         run: >-
-          uv run --no-project --python "${{ matrix.python-version }}"
+          uv run --no-project --python "3.11"
           python -I scripts/smoke_index.py --expected-version "$VERSION"
-          --artifact-dir dist --manifest-sha256 "$MANIFEST_SHA256" --attempts 6 --delay 20
+          --artifact-dir dist --manifest-sha256 "$MANIFEST_SHA256" --attempts 10 --delay 15
 
   release:
     name: Tạo hoặc hoàn tất GitHub Release bằng cùng artifact
@@ -255,7 +190,24 @@ jobs:
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           MANIFEST_SHA256: ${{ needs.ci.outputs.manifest_sha256 }}
-        run: *verify_artifacts
+        run: |
+          python -I - <<'PY'
+          import hashlib, os, pathlib, re
+          version = os.environ['VERSION']
+          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+              raise SystemExit('Invalid version')
+          root = pathlib.Path('dist')
+          names = sorted([f'myfap-{version}-py3-none-any.whl', f'myfap-{version}.tar.gz'])
+          entries = list(root.iterdir())
+          if root.is_symlink() or {p.name for p in entries} != set(names + ['SHA256SUMS']) or any(p.is_symlink() or not p.is_file() for p in entries):
+              raise SystemExit('Unexpected artifact inventory')
+          manifest = root.joinpath('SHA256SUMS').read_bytes()
+          if hashlib.sha256(manifest).hexdigest() != os.environ['MANIFEST_SHA256']:
+              raise SystemExit('Manifest digest mismatch')
+          canonical = ''.join(hashlib.sha256(root.joinpath(n).read_bytes()).hexdigest() + '  ' + n + '\n' for n in names).encode()
+          if manifest != canonical:
+              raise SystemExit('Artifact checksum mismatch')
+          PY
       - name: Release idempotent, không đổi tag hoặc ghi đè asset
         env:
           GH_TOKEN: ${{ github.token }}

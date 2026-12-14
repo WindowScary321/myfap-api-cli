@@ -173,6 +173,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(writers, ['release'] if name == 'publish.yml' else [])
                 self.assertIn('MANIFEST_SHA256:', jobs['publish'])
                 self.assertNotIn('skip-existing:', jobs['publish'])
+                self.assertNotIn('preflight', jobs)
+                self.assertIn('needs: [validate, ci]', jobs['publish'])
+                self.assertNotIn('matrix:', jobs['verify'])
+                self.assertIn('runs-on: ubuntu-latest', jobs['verify'])
+                self.assertIn('--attempts 10 --delay 15', jobs['verify'])
         self.assertIn('needs: [validate, ci, verify]', job_blocks('publish.yml')['release'])
         self.assertIn("needs.verify.result == 'success'", job_blocks('publish.yml')['release'])
 
@@ -199,62 +204,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
 
 class InlineArtifactVerifierTests(unittest.TestCase):
-    def run_guard(self, name, directory, manifest, selected=None, version=VERSION):
+    def run_guard(self, directory, manifest, version=VERSION):
         environment = os.environ.copy()
-        environment.pop('UPLOAD_FILES', None)
         environment.update(VERSION=version, MANIFEST_SHA256=manifest)
-        if selected is not None:
-            environment['UPLOAD_FILES'] = json.dumps(selected)
-        return subprocess.run([sys.executable, '-I', '-c', inline_python(name)[0]],
+        return subprocess.run([sys.executable, '-I', '-c', inline_python('publish.yml')[1]],
                               cwd=directory, env=environment, capture_output=True, timeout=15)
 
-    def test_both_publish_guards_copy_only_the_verified_missing_file(self):
-        for name in ('publish.yml', 'testpypi.yml'):
-            with self.subTest(workflow=name), tempfile.TemporaryDirectory() as temporary:
+    def test_release_guard_rejects_wrong_digest_tampering_and_unexpected_inventory(self):
+        for damage in ('manifest', 'bytes', 'extra', 'directory', 'version'):
+            with self.subTest(damage=damage), tempfile.TemporaryDirectory() as temporary:
                 directory = Path(temporary)
-                files, digest = artifact_fixture(directory)
-                wheel = f'myfap-{VERSION}-py3-none-any.whl'
-                result = self.run_guard(name, directory, digest, [wheel])
-                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-                self.assertEqual([p.name for p in (directory / 'upload').iterdir()], [wheel])
-                self.assertEqual((directory / 'upload' / wheel).read_bytes(), files[wheel])
-
-    def test_both_guards_reject_wrong_digest_tampering_and_unexpected_inventory(self):
-        for name in ('publish.yml', 'testpypi.yml'):
-            for damage in ('manifest', 'bytes', 'extra', 'directory', 'version'):
-                with self.subTest(workflow=name, damage=damage), tempfile.TemporaryDirectory() as temporary:
-                    directory = Path(temporary)
-                    _, digest = artifact_fixture(directory)
-                    if damage == 'manifest':
-                        digest = '0' * 64
-                    elif damage == 'bytes':
-                        (directory / 'dist' / f'myfap-{VERSION}.tar.gz').write_bytes(b'tampered')
-                    elif damage == 'extra':
-                        (directory / 'dist' / 'credential.txt').write_bytes(b'synthetic')
-                    elif damage == 'directory':
-                        (directory / 'dist' / 'nested').mkdir()
-                    result = self.run_guard(name, directory, digest,
-                                            [f'myfap-{VERSION}.tar.gz'],
-                                            version='00.2.0' if damage == 'version' else VERSION)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse((directory / 'upload').exists())
-
-    def test_both_guards_reject_empty_duplicate_or_unsafe_upload_subsets(self):
-        wheel = f'myfap-{VERSION}-py3-none-any.whl'
-        for name in ('publish.yml', 'testpypi.yml'):
-            for selected in ([], [wheel, wheel], ['../escape.whl'], ['SHA256SUMS'], {'file': wheel}, [False]):
-                with self.subTest(workflow=name, selected=selected), tempfile.TemporaryDirectory() as temporary:
-                    directory = Path(temporary)
-                    _, digest = artifact_fixture(directory)
-                    result = self.run_guard(name, directory, digest, selected)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse((directory / 'upload').exists())
+                _, digest = artifact_fixture(directory)
+                if damage == 'manifest':
+                    digest = '0' * 64
+                elif damage == 'bytes':
+                    (directory / 'dist' / f'myfap-{VERSION}.tar.gz').write_bytes(b'tampered')
+                elif damage == 'extra':
+                    (directory / 'dist' / 'credential.txt').write_bytes(b'synthetic')
+                elif damage == 'directory':
+                    (directory / 'dist' / 'nested').mkdir()
+                result = self.run_guard(directory, digest,
+                                        version='00.2.0' if damage == 'version' else VERSION)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((directory / 'upload').exists())
 
     def test_release_can_verify_without_preparing_an_upload(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             _, digest = artifact_fixture(directory)
-            result = self.run_guard('publish.yml', directory, digest)
+            result = self.run_guard(directory, digest)
             self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
             self.assertFalse((directory / 'upload').exists())
 
@@ -262,19 +240,16 @@ class InlineArtifactVerifierTests(unittest.TestCase):
 class InlineReconcileTests(unittest.TestCase):
     def fixture(self, directory):
         files, digest = artifact_fixture(directory)
-        (directory / 'upload').mkdir()
-        for name, data in files.items():
-            if name != 'SHA256SUMS':
-                (directory / 'upload' / name).write_bytes(data)
         return files, digest
 
-    def execute(self, name, directory, digest, remote):
+    def execute(self, name, directory, digest, remote, *, version=VERSION, ci_version=VERSION):
         scripts = [script for script in inline_python(name) if 'urlopen' in script]
-        self.assertEqual(len(scripts), 1, 'Publish must reconcile fresh index state before upload')
+        self.assertEqual(len(scripts), 1, 'Publish must verify manifest and reconcile index state before upload')
         environment = {
-            'VERSION': VERSION, 'MANIFEST_SHA256': digest,
+            'VERSION': version, 'CI_VERSION': ci_version, 'MANIFEST_SHA256': digest,
             'INDEX_URL': 'https://test.pypi.org/pypi' if name == 'testpypi.yml' else 'https://pypi.org/pypi',
             'GITHUB_OUTPUT': str(directory / 'github-output.txt'),
+            'GITHUB_STEP_SUMMARY': str(directory / 'github-summary.txt'),
         }
         if isinstance(remote, BaseException):
             response = patch('urllib.request.urlopen', side_effect=remote)
@@ -302,6 +277,7 @@ class InlineReconcileTests(unittest.TestCase):
                 files, digest = self.fixture(directory)
                 output = self.execute(name, directory, digest, self.remote_payload(files, [wheel]))
                 self.assertEqual([p.name for p in (directory / 'upload').iterdir()], [sdist])
+                self.assertEqual((directory / 'upload' / sdist).read_bytes(), files[sdist])
                 self.assertIn('publish_required=true', output)
 
     def test_retry_after_complete_server_acceptance_skips_the_publish_action(self):
@@ -311,12 +287,12 @@ class InlineReconcileTests(unittest.TestCase):
                 files, digest = self.fixture(directory)
                 output = self.execute(name, directory, digest, self.remote_payload(
                     files, [entry for entry in files if entry != 'SHA256SUMS']))
-                self.assertEqual(list((directory / 'upload').iterdir()), [])
+                self.assertFalse((directory / 'upload').exists())
                 self.assertIn('publish_required=false', output)
                 self.assertRegex(job_blocks(name)['publish'],
                                  r"if:.*steps\.reconcile\.outputs\.publish_required == 'true'")
 
-    def test_missing_version_keeps_both_files_for_upload(self):
+    def test_missing_version_copies_both_files_for_upload(self):
         for name in ('publish.yml', 'testpypi.yml'):
             with self.subTest(workflow=name), tempfile.TemporaryDirectory() as temporary:
                 directory = Path(temporary)
@@ -326,38 +302,41 @@ class InlineReconcileTests(unittest.TestCase):
                 self.assertEqual({p.name for p in (directory / 'upload').iterdir()}, set(files) - {'SHA256SUMS'})
                 self.assertIn('publish_required=true', output)
 
-    def test_remote_lost_file_not_in_original_upload_subset_requires_new_preflight(self):
+    def test_network_failure_does_not_prepare_upload_directory(self):
         for name in ('publish.yml', 'testpypi.yml'):
             with self.subTest(workflow=name), tempfile.TemporaryDirectory() as temporary:
                 directory = Path(temporary)
-                files, digest = self.fixture(directory)
-                wheel = f'myfap-{VERSION}-py3-none-any.whl'
-                (directory / 'upload' / wheel).unlink()
-                with self.assertRaises(SystemExit):
-                    self.execute(name, directory, digest, self.remote_payload(files, []))
-                self.assertEqual([p.name for p in (directory / 'upload').iterdir()], [f'myfap-{VERSION}.tar.gz'])
-
-    def test_network_failure_does_not_become_permission_to_upload(self):
-        for name in ('publish.yml', 'testpypi.yml'):
-            with self.subTest(workflow=name), tempfile.TemporaryDirectory() as temporary:
-                directory = Path(temporary)
-                files, digest = self.fixture(directory)
+                _, digest = self.fixture(directory)
                 unavailable = HTTPError('https://example.invalid/index', 503, 'Unavailable', {}, None)
                 with self.assertRaises(SystemExit):
                     self.execute(name, directory, digest, unavailable)
-                self.assertEqual({p.name for p in (directory / 'upload').iterdir()}, set(files) - {'SHA256SUMS'})
+                self.assertFalse((directory / 'upload').exists())
 
-    def test_reconcile_rejects_changed_local_bytes_before_contacting_index(self):
+    def test_reconcile_rejects_invalid_manifest_or_inventory_before_contacting_index(self):
         for name in ('publish.yml', 'testpypi.yml'):
-            for target in ('dist', 'upload'):
-                with self.subTest(workflow=name, target=target), tempfile.TemporaryDirectory() as temporary:
+            for damage in ('manifest', 'bytes', 'extra', 'directory', 'ci_version', 'version'):
+                with self.subTest(workflow=name, damage=damage), tempfile.TemporaryDirectory() as temporary:
                     directory = Path(temporary)
                     _, digest = self.fixture(directory)
-                    (directory / target / f'myfap-{VERSION}.tar.gz').write_bytes(b'tampered')
+                    kwargs = {}
+                    if damage == 'manifest':
+                        digest = '0' * 64
+                    elif damage == 'bytes':
+                        (directory / 'dist' / f'myfap-{VERSION}.tar.gz').write_bytes(b'tampered')
+                    elif damage == 'extra':
+                        (directory / 'dist' / 'credential.txt').write_bytes(b'synthetic')
+                    elif damage == 'directory':
+                        (directory / 'dist' / 'nested').mkdir()
+                    elif damage == 'ci_version':
+                        kwargs['ci_version'] = '0.2.1'
+                    elif damage == 'version':
+                        kwargs['version'] = '00.2.0'
+                        kwargs['ci_version'] = '00.2.0'
                     with self.assertRaises(SystemExit):
-                        self.execute(name, directory, digest, AssertionError('Index must not be contacted'))
+                        self.execute(name, directory, digest, AssertionError('Index must not be contacted'), **kwargs)
+                    self.assertFalse((directory / 'upload').exists())
 
-    def test_remote_conflict_stops_before_removing_prepared_files(self):
+    def test_remote_conflict_stops_before_preparing_upload_directory(self):
         wheel = f'myfap-{VERSION}-py3-none-any.whl'
         for name in ('publish.yml', 'testpypi.yml'):
             for damage in ('hash', 'unexpected', 'duplicate', 'yanked'):
@@ -375,7 +354,7 @@ class InlineReconcileTests(unittest.TestCase):
                         payload['urls'][0]['yanked'] = True
                     with self.assertRaises(SystemExit):
                         self.execute(name, directory, digest, payload)
-                    self.assertEqual({p.name for p in (directory / 'upload').iterdir()}, set(files) - {'SHA256SUMS'})
+                    self.assertFalse((directory / 'upload').exists())
 
 
 class InlineReleaseTests(unittest.TestCase):

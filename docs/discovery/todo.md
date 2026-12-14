@@ -9,6 +9,10 @@ Kết quả GitHub Actions và bình luận kiểm tra được theo dõi trực
 
 ## Kiểm chứng live còn mở trước khi phát hành
 
+- [ ] **CLI theo build 34 (chưa kiểm chứng live):** đối chiếu thực tế trên v2/HN bằng session tạm ngoài Git cho:
+  - `other tuition-notice` (`GetTuitionNotice` không có `CampusCode` ở query) — xác nhận HTTP/body `200` và shape `tuitionDue`, `paymentDeadline`, `overpaidAmount`, `insufficientBalance`.
+  - `other rating list` trên v2 (`GetStudentRate` đã gỡ stub, không có `CampusCode` ở query) — xác nhận proxy v2 chấp nhận query này và kiểu phần tử nếu có.
+  - `refresh` / `logout --revoke` trên v2: kiểm tra `AuthenticationByFeId` có trả `refreshToken`/`expiresIn` hay không, và `RefreshToken` có bị từ chối `APP_CHECK_FAILED` khi thiếu Play Integrity trên CLI desktop hay rơi xuống FEID OIDC fallback.
 - [x] **CLI theo build 32:** ngày 18/11/2026 đã nghiệm thu năm GET sau sửa query trên v2/HN bằng phiên FEID mới và session tạm. Cả năm command exit 0, HTTP/body 200, stdout là JSON hợp lệ, query không có Authen; lượt chạy bao gồm `marks --summary` (`GetSemesterMark`). Session tạm đã được dọn. [Báo cáo build 32](build32-verification.md) ghi riêng bằng chứng từ app và CLI; kết quả chưa được xác nhận trên campus khác hoặc tình huống hết phiên thật.
 
 - [x] Chạy lại `news`, `other notification` và `other fee` trên v1/APHL bằng session tạm ngày 19/10/2026. News/notification nhận HTTP 200/body 201; fee nhận HTTP 404. Lệnh đối chứng `info student` đạt 200/200 trước và sau; session/lock tạm đã xóa. Xem [báo cáo live v1](phase4-coverage.md#chạy-lại-ba-lệnh-v1-ngày-19102026).
@@ -67,7 +71,7 @@ Cùng lượt, subjects/balance/rating list đọc được và student sau refr
 
 Theo đánh giá của maintainer ngày 24/10/2026, **các mục 4 (rating/push) và 5 (feedback đầy đủ) của [phase6.md](phase6.md) không thể thực hiện hoặc xác minh bằng tài khoản hiện tại**:
 
-- **Rating submit (`AddRate`)**: rating list v1 trả danh sách rỗng — không có rateid/positive item để đối chiếu input schema và ack.
+- **Rating submit (`AddRate`)**: rating list v1 trả danh sách rỗng, còn v2 mới mở từ build 34 (chưa kiểm chứng live) — chưa có item/ID thật để đối chiếu input schema và ack.
 - **Push register (`UpdateTokedevices`)**: thao tác ghi thiết bị; cần contract student đã chốt và xác nhận riêng trước khi live ghi.
 - **`GetStudentFeedbackForm`**: `other feedbacks` trả list rỗng — không có feedbackId thật; không đoán ID theo quy tắc plan.
 - **`SubmitStudentFeedback`**: cần feedback đang mở để có form/ack hợp lệ.
@@ -75,7 +79,7 @@ Theo đánh giá của maintainer ngày 24/10/2026, **các mục 4 (rating/push)
 
 Hệ quả khi chốt phạm vi Phase 6 và phát hành `0.2.0`: Tám (8) hộp việc ở mục 4–5 trong `docs/discovery/phase6.md` tiếp tục giữ trạng thái **gate/unsupported có chủ đích** (không tick trong `phase6.md`), không đánh dấu hoàn tất và không mở generic submit; `docs/discovery/endpoint-gap-analysis.md` đã chuẩn hóa tuyên bố phủ toàn bộ đọc sinh viên ngoại trừ `GetStudentFeedbackForm`; maintainer duyệt phát hành với known issues này. Khi có tài khoản hoặc dữ liệu phù hợp:
 
-- [ ] Thu thập input schema và ack của `AddRate` (v1 checksum `rateid`, v2 query `Authen`, body `{}`) và các form feedback theo [phase6-write-gates.md](phase6-write-gates.md) trước khi mở command.
+- [ ] Thu thập input schema và ack thực tế của `AddRate` (v1 checksum `rateid`; v2 build 34 JSON body `{ id, rateValue, rateComment }`, tối đa `2500` ký tự) và các form feedback theo [phase6-write-gates.md](phase6-write-gates.md) trước khi mở command.
 - [ ] `push register --token-file` cần contract student đã chốt và xác nhận riêng của người dùng trước khi live ghi; token thiết bị chỉ đọc từ regular file, không đưa vào argv/preview/log/error.
 
 Các gate và trình tự validate → capability → preview → confirmation → auth vẫn áp dụng; không cố tình thử ghi để tạo dữ liệu, không coi list rỗng là route lỗi, và việc chưa xác minh được không tự đóng cũng không nới gate.

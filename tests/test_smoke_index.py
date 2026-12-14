@@ -25,7 +25,14 @@ class SmokeIndexTests(unittest.TestCase):
                 {"filename": f"myfap-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64}},
             ],
         }
-        with patch.object(smoke_index, "fetch_index", return_value=payload):
+        simple_payload = {
+            "files": [
+                {"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "a" * 64}},
+                {"filename": f"myfap-{VERSION}.tar.gz", "hashes": {"sha256": "b" * 64}},
+            ]
+        }
+        with patch.object(smoke_index, "fetch_index", return_value=payload), \
+             patch.object(smoke_index, "fetch_simple_index", return_value=simple_payload):
             result = smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=1, delay=0)
         self.assertEqual(result.state, "available")
         self.assertEqual(result.files, (f"myfap-{VERSION}-py3-none-any.whl", f"myfap-{VERSION}.tar.gz"))
@@ -41,10 +48,62 @@ class SmokeIndexTests(unittest.TestCase):
             {"filename": f"myfap-{VERSION}-py3-none-any.whl", "digests": {"sha256": "a" * 64}},
             {"filename": f"myfap-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64}},
         ]}
-        with patch.object(smoke_index, "fetch_index", side_effect=[partial, complete]) as fetch:
+        simple_complete = {
+            "files": [
+                {"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "a" * 64}},
+                {"filename": f"myfap-{VERSION}.tar.gz", "hashes": {"sha256": "b" * 64}},
+            ]
+        }
+        with patch.object(smoke_index, "fetch_index", side_effect=[partial, complete]) as fetch, \
+             patch.object(smoke_index, "fetch_simple_index", return_value=simple_complete):
             result = smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=2, delay=0)
         self.assertEqual(result.state, "available")
         self.assertEqual(fetch.call_count, 2)
+
+    def test_simple_index_cdn_lag_is_retried_until_both_indexes_match(self):
+        complete = {"info": {"name": "myfap", "version": VERSION}, "urls": [
+            {"filename": f"myfap-{VERSION}-py3-none-any.whl", "digests": {"sha256": "a" * 64}},
+            {"filename": f"myfap-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64}},
+        ]}
+        stale_simple = {"files": [{"filename": "myfap-0.1.9-py3-none-any.whl", "hashes": {"sha256": "c" * 64}}]}
+        ready_simple = {
+            "files": [
+                {"filename": "myfap-0.1.9-py3-none-any.whl", "hashes": {"sha256": "c" * 64}},
+                {"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "a" * 64}},
+                {"filename": f"myfap-{VERSION}.tar.gz", "hashes": {"sha256": "b" * 64}},
+            ]
+        }
+        with patch.object(smoke_index, "fetch_index", return_value=complete) as json_fetch, \
+             patch.object(smoke_index, "fetch_simple_index", side_effect=[stale_simple, ready_simple]) as simple_fetch:
+            result = smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=2, delay=0)
+        self.assertEqual(result.state, "available")
+        self.assertEqual(json_fetch.call_count, 2)
+        self.assertEqual(simple_fetch.call_count, 2)
+
+    def test_simple_index_missing_after_budget_reports_missing(self):
+        complete = {"info": {"name": "myfap", "version": VERSION}, "urls": [
+            {"filename": f"myfap-{VERSION}-py3-none-any.whl", "digests": {"sha256": "a" * 64}},
+            {"filename": f"myfap-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64}},
+        ]}
+        with patch.object(smoke_index, "fetch_index", return_value=complete), \
+             patch.object(smoke_index, "fetch_simple_index", side_effect=[smoke_index.IndexNotReady, {"files": []}]):
+            result = smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=2, delay=0)
+        self.assertEqual(result.state, "missing")
+
+    def test_simple_index_hash_mismatch_or_yanked_fails_without_retry(self):
+        complete = {"info": {"name": "myfap", "version": VERSION}, "urls": [
+            {"filename": f"myfap-{VERSION}-py3-none-any.whl", "digests": {"sha256": "a" * 64}},
+            {"filename": f"myfap-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64}},
+        ]}
+        bad_hash = {"files": [{"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "0" * 64}}]}
+        yanked = {"files": [{"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "a" * 64}, "yanked": True}]}
+        for simple_payload in (bad_hash, yanked):
+            with self.subTest(simple_payload=simple_payload), \
+                 patch.object(smoke_index, "fetch_index", return_value=complete), \
+                 patch.object(smoke_index, "fetch_simple_index", return_value=simple_payload) as simple_fetch:
+                with self.assertRaises(smoke_index.SmokeIndexError):
+                    smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=3, delay=0)
+                self.assertEqual(simple_fetch.call_count, 1)
 
     def test_pip_environment_isolated_from_index_overrides(self):
         environment = smoke_index.pip_environment({
@@ -73,9 +132,21 @@ class SmokeIndexTests(unittest.TestCase):
                 output = VERSION + "\n"
             return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
+        simple_payload = {
+            "files": [
+                {"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "a" * 64}},
+                {"filename": f"myfap-{VERSION}.tar.gz", "hashes": {"sha256": "b" * 64}},
+            ]
+        }
+
+        def urlopen(request, timeout=30):
+            url = getattr(request, "full_url", request)
+            data = simple_payload if str(url).endswith("/myfap/") else payload
+            return io.BytesIO(json.dumps(data).encode())
+
         output = io.StringIO()
         args = ["smoke_index.py", "--expected-version", VERSION, "--attempts", "1", "--delay", "0"]
-        with patch("sys.argv", args), patch.object(smoke_index.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(payload).encode())), patch.object(smoke_index.subprocess, "run", side_effect=run), redirect_stdout(output):
+        with patch("sys.argv", args), patch.object(smoke_index.urllib.request, "urlopen", side_effect=urlopen), patch.object(smoke_index.subprocess, "run", side_effect=run), redirect_stdout(output):
             self.assertEqual(smoke_index.main(), 0)
         self.assertEqual(output.getvalue(), f"smoke_index=ok version={VERSION} index=pypi\n")
         installs = [(command, options) for command, options in commands if "install" in command]
@@ -137,7 +208,19 @@ class SmokeIndexTests(unittest.TestCase):
                 output = VERSION + "\n"
             return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
-        with patch("sys.argv", ["smoke_index.py", "--expected-version", VERSION, "--test-pypi", "--attempts", "1"]), patch.object(smoke_index.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(payload).encode())), patch.object(smoke_index.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
+        simple_payload = {
+            "files": [
+                {"filename": wheel_name, "hashes": {"sha256": hashlib.sha256(b"wheel").hexdigest()}},
+                {"filename": f"myfap-{VERSION}.tar.gz", "hashes": {"sha256": "b" * 64}},
+            ]
+        }
+
+        def urlopen(request, timeout=30):
+            url = getattr(request, "full_url", request)
+            data = simple_payload if str(url).endswith("/myfap/") else payload
+            return io.BytesIO(json.dumps(data).encode())
+
+        with patch("sys.argv", ["smoke_index.py", "--expected-version", VERSION, "--test-pypi", "--attempts", "1"]), patch.object(smoke_index.urllib.request, "urlopen", side_effect=urlopen), patch.object(smoke_index.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
             self.assertEqual(smoke_index.main(), 0)
         downloads = [command for command in commands if "download" in command]
         self.assertEqual(len(downloads), 1)
@@ -202,11 +285,39 @@ class SmokeIndexTests(unittest.TestCase):
                     smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=2, delay=0)
                 self.assertEqual(fetch.call_count, 1)
 
-    def test_retry_budget_rejects_more_than_six_attempts_before_network(self):
+    def test_retry_budget_rejects_more_than_twelve_attempts_before_network(self):
+        complete = {"info": {"name": "myfap", "version": VERSION}, "urls": [
+            {"filename": f"myfap-{VERSION}-py3-none-any.whl", "digests": {"sha256": "a" * 64}},
+            {"filename": f"myfap-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64}},
+        ]}
+        simple_complete = {"files": [
+            {"filename": f"myfap-{VERSION}-py3-none-any.whl", "hashes": {"sha256": "a" * 64}},
+            {"filename": f"myfap-{VERSION}.tar.gz", "hashes": {"sha256": "b" * 64}},
+        ]}
+        with patch.object(smoke_index, "fetch_index", return_value=complete), \
+             patch.object(smoke_index, "fetch_simple_index", return_value=simple_complete):
+            self.assertEqual(smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=12, delay=0).state, "available")
         with patch.object(smoke_index, "fetch_index") as fetch:
             with self.assertRaises(smoke_index.SmokeIndexError):
-                smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=7, delay=0)
+                smoke_index.wait_for_release("https://pypi.invalid/pypi", VERSION, attempts=13, delay=0)
         fetch.assert_not_called()
+
+    def test_main_reports_safe_step_error_without_exposing_pip_output(self):
+        report = smoke_index.IndexReport("available", (f"myfap-{VERSION}-py3-none-any.whl", f"myfap-{VERSION}.tar.gz"), {})
+        def fail_install(command, **kwargs):
+            if "install" in command:
+                raise subprocess.CalledProcessError(1, command, output="PRIVATE_PIP_STDOUT", stderr="PRIVATE_PIP_STDERR")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        stderr = io.StringIO()
+        with patch("sys.argv", ["smoke_index.py", "--expected-version", VERSION]), \
+             patch.object(smoke_index, "wait_for_release", return_value=report), \
+             patch("subprocess.run", side_effect=fail_install), \
+             redirect_stderr(stderr):
+            exit_code = smoke_index.main()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("bước install", stderr.getvalue())
+        self.assertNotIn("PRIVATE_PIP", stderr.getvalue())
 
 
 if __name__ == "__main__":

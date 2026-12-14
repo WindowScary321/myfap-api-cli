@@ -257,10 +257,15 @@ class MyFapOther:
         return _authenticated_get(self.session, self.auth, "GeFeeByRoll", self.auth.mssv,
                                   student=True, timeout=self.timeout, api_version=self.api_version)
 
+    def get_tuition_notice(self):
+        """Đọc thông báo học phí (v2 only); giữ nguyên envelope, không diễn giải số tiền."""
+        if self.api_version != "v2":
+            raise ApiError("GetTuitionNotice chỉ có trên proxy API v2; v1 không có route tương ứng.")
+        return _authenticated_get(self.session, self.auth, "GetTuitionNotice", self.auth.mssv,
+                                  student=True, timeout=self.timeout, api_version=self.api_version)
+
     def get_ratings(self):
-        """Đọc danh sách rating v1; không suy implementation cho stub v2."""
-        if self.api_version != "v1":
-            raise ApiError("GetStudentRate chưa được hỗ trợ trong adapter API v2.")
+        """Đọc danh sách rating student (v1 và v2)."""
         return _authenticated_get(self.session, self.auth, "GetStudentRate", self.auth.mssv,
                                   student=True, timeout=self.timeout, api_version=self.api_version)
 

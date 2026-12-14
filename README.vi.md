@@ -12,7 +12,7 @@ Unofficial CLI tương tác với các API internal của ứng dụng myFAP gi�
 - **Tự chịu rủi ro khi sử dụng (Use at your own risk):** Phần mềm được cung cấp nguyên trạng ("as-is"), không kèm theo bất kỳ bảo đảm nào. Tác giả không chịu trách nhiệm cho bất kỳ sự cố tài khoản, sai lệch dữ liệu, gián đoạn dịch vụ hay thiệt hại nào phát sinh từ việc sử dụng CLI này. Với các thông tin học vụ quan trọng như lịch thi, điểm tổng kết và học phí, hãy luôn đối chiếu trực tiếp trên cổng FAP hoặc ứng dụng myFAP chính thức.
 - **Cảnh báo về API nội bộ và bảo mật session:**
   - CLI hoạt động dựa trên các endpoint nội bộ được reverse engineer từ ứng dụng myFAP Android. Phía nhà trường có thể thay đổi, giới hạn hoặc chặn các API này bất cứ lúc nào mà không báo trước.
-  - Sau khi `login`, token và `authen_key` được lưu dưới dạng JSON thuần (không mã hóa) tại `~/.myfap-api-cli/session.json` (hoặc đường dẫn chỉ định qua `--config`). Không chia sẻ file này, không commit file session hay dữ liệu cá nhân xuất ra (`.json`, `.ics`) lên Git/GitHub, và hãy chạy `myfap logout` để xóa session khi dùng trên máy chung.
+  - Sau khi `login`, token và `authen_key` được lưu dưới dạng JSON thuần (không mã hóa) tại `~/.myfap-api-cli/session.json` (hoặc đường dẫn chỉ định qua `--config`). Không chia sẻ file này, không commit file session hay dữ liệu cá nhân xuất ra (`.json`, `.ics`) lên Git/GitHub, và hãy chạy `myfap logout` (hoặc `myfap logout --revoke` khi dùng v2 để gửi thêm yêu cầu thu hồi refresh token trên server) khi dùng trên máy chung.
   - Không dùng công cụ để gửi request tự động tần suất cao gây tải lên hệ thống máy chủ.
 
 ## Tính năng chính
@@ -61,6 +61,13 @@ Unofficial CLI tương tác với các API internal của ứng dụng myFAP gi�
   myfap schedule
   ```
 
+- Đăng xuất và xóa session trên máy (thêm `--revoke` khi dùng API v2 để gửi thêm yêu cầu thu hồi refresh token trên server):
+
+  ```sh
+  myfap logout
+  myfap logout --revoke
+  ```
+
 ## Danh sách các Command
 
 | Command | Tác dụng |
@@ -68,7 +75,7 @@ Unofficial CLI tương tác với các API internal của ứng dụng myFAP gi�
 | `version` | Hiển thị phiên bản CLI |
 | `doctor` | Kiểm tra cấu hình; thêm `--online` để kiểm tra kết nối bootstrap v2 |
 | `login` | Đăng nhập hoặc dùng session hiện có; thêm `--force` để đăng nhập lại |
-| `logout` | Xóa session trên máy |
+| `logout` | Xóa session trên máy; thêm `--revoke` để gửi yêu cầu thu hồi refresh token v2 trên server |
 | `refresh` | Làm mới token và session |
 | `campuses` | Liệt kê các cơ sở của API đang chọn |
 | `semesters` | Liệt kê các kỳ học |
@@ -133,6 +140,7 @@ Nếu khai báo cùng option ở nhiều cấp, giá trị ở lệnh con đư�
 | `--output, -o <thư mục>` | Thư mục xuất file thay vì thư mục hiện tại |
 | `--stdout` | In kết quả trực tiếp ra màn hình thay vì lưu file |
 | `-f, --force` | Buộc đăng nhập lại, bỏ qua file `session.json`, chỉ có ở command `login` |
+| `--revoke` | Gửi yêu cầu thu hồi `refreshToken` v2 lên server (best-effort, timeout tối đa 4 giây) trước khi xóa session trên máy, chỉ có ở command `logout` |
 
 ## Thông tin thêm
 - [Chọn API v1 hoặc v2](./docs/cli/api-versions.md): v2 là mặc định khi chưa có session; xem thứ tự ưu tiên và cách dùng v1
@@ -141,7 +149,7 @@ Nếu khai báo cùng option ở nhiều cấp, giá trị ở lệnh con đư�
 - [CI và kiểm tra artifact](./docs/cli/development.md#ci-và-kiểm-tra-artifact)
 
 ## Ghi công
-- API đã được reverse engineer từ [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): phiên bản *2.0.6*, versionCode: *31*
+- API đã được reverse engineer từ [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): phiên bản *2.0.9*, versionCode: *34*
 - [JADX](https://github.com/skylot/jadx): decompile và unpack APK Android
 - [Hermes decomp](https://github.com/SymbioticSec/hermes-decomp): decompile `index.android.bundle` về JS có thể đọc được
 - [Burp Suite Community Edition](https://portswigger.net/burp): bắt gói tin và phân tích động ứng dụng myFAP

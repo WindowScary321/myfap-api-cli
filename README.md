@@ -12,7 +12,7 @@ An unofficial CLI that talks to the internal APIs of the myFAP mobile app to che
 - **Use at your own risk:** This software is provided "as is", without warranty of any kind. The author is not responsible for any account issues, inaccurate data, service disruptions, or other damages resulting from using this CLI. Always double-check important academic records such as exam schedules, final grades, and tuition fees on the official FAP portal or the official myFAP app.
 - **Warnings on internal APIs and session security:**
   - **Reverse-engineered internal APIs:** This tool relies on undocumented internal endpoints extracted from the myFAP Android client. Upstream changes can break functionality, alter responses, or block requests at any time without notice.
-  - **Plaintext local session:** After logging in, your OAuth tokens and `authen_key` are stored in plaintext JSON at `~/.myfap-api-cli/session.json` (or the path passed to `--config`). Never share this file or commit exported `.json`/`.ics` student data to public repositories. Run `myfap logout` when finished on shared machines.
+  - **Plaintext local session:** After logging in, your OAuth tokens and `authen_key` are stored in plaintext JSON at `~/.myfap-api-cli/session.json` (or the path passed to `--config`). Never share this file or commit exported `.json`/`.ics` student data to public repositories. Run `myfap logout` (or `myfap logout --revoke` on v2 to also revoke the gateway refresh token on the server) when finished on shared machines.
   - **Responsible usage:** Avoid automated high-frequency polling or scraping that puts unnecessary load on upstream servers.
 
 ## Key Features
@@ -61,6 +61,13 @@ An unofficial CLI that talks to the internal APIs of the myFAP mobile app to che
   myfap schedule
   ```
 
+- Log out and delete your local session (add `--revoke` on API v2 to also revoke the gateway refresh token on the server):
+
+  ```sh
+  myfap logout
+  myfap logout --revoke
+  ```
+
 ## Command Reference
 
 | Command | Description |
@@ -68,7 +75,7 @@ An unofficial CLI that talks to the internal APIs of the myFAP mobile app to che
 | `version` | Show the CLI version |
 | `doctor` | Check local configuration; add `--online` to test the v2 bootstrap connection |
 | `login` | Log in or reuse an existing session; add `--force` to force re-authentication |
-| `logout` | Delete the local session |
+| `logout` | Delete the local session; add `--revoke` to also revoke the v2 gateway refresh token on the server |
 | `refresh` | Refresh tokens and session state |
 | `campuses` | List campuses for the selected API version |
 | `semesters` | List available semesters |
@@ -133,6 +140,7 @@ If the same option is passed at multiple command levels, the subcommand value ta
 | `--output, -o <dir>` | Output directory instead of the current working directory |
 | `--stdout` | Print output to stdout instead of saving a file |
 | `-f, --force` | Force re-login and ignore `session.json`; only available on `login` |
+| `--revoke` | Send a best-effort server-side revoke request for the v2 `refreshToken` (4s timeout) before deleting the local session; only available on `logout` |
 
 ## Further Documentation
 *(Note: detailed documentation under `docs/` is currently written in Vietnamese.)*
@@ -143,7 +151,7 @@ If the same option is passed at multiple command levels, the subcommand value ta
 - [CI and Artifact Checks](./docs/cli/development.md#ci-và-kiểm-tra-artifact)
 
 ## Credits
-- Internal APIs reverse engineered from [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): version *2.0.6*, versionCode *31*
+- Internal APIs reverse engineered from [myFAP Android](https://play.google.com/store/apps/details?id=com.fuct): version *2.0.9*, versionCode *34*
 - [JADX](https://github.com/skylot/jadx): decompiling and unpacking the Android APK
 - [Hermes decomp](https://github.com/SymbioticSec/hermes-decomp): decompiling `index.android.bundle` into readable JavaScript
 - [Burp Suite Community Edition](https://portswigger.net/burp): intercepting packets and dynamic analysis of myFAP

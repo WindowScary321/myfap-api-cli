@@ -59,11 +59,35 @@ def fetch_index(base_url: str, version: str) -> dict:
         raise SmokeIndexError("Không đọc được release index.") from None
 
 
+def simple_index_url(base_url: str) -> str:
+    trimmed = base_url.rstrip("/")
+    if trimmed.endswith("/pypi"):
+        return trimmed[:-5] + "/simple"
+    return trimmed + "/simple"
+
+
+def fetch_simple_index(simple_url: str) -> dict:
+    request = urllib.request.Request(
+        f"{simple_url}/myfap/",
+        headers={"Accept": "application/vnd.pypi.simple.v1+json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise IndexNotReady("Simple index chưa có package.") from None
+        raise SmokeIndexError("Không đọc được Simple index.") from None
+    except (OSError, ValueError):
+        raise SmokeIndexError("Không đọc được Simple index.") from None
+
+
 def wait_for_release(base_url: str, version: str, *, attempts: int = 6, delay: float = 10) -> IndexReport:
     if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
         raise SmokeIndexError("Expected version không hợp lệ.")
-    if not 1 <= attempts <= 6 or delay < 0 or not math.isfinite(delay):
+    if not 1 <= attempts <= 12 or delay < 0 or not math.isfinite(delay):
         raise SmokeIndexError("Số lần thử hoặc delay không hợp lệ.")
+    simple_url = simple_index_url(base_url)
     for attempt in range(attempts):
         try:
             payload = fetch_index(base_url, version)
@@ -90,6 +114,35 @@ def wait_for_release(base_url: str, version: str, *, attempts: int = 6, delay: f
                 raise SmokeIndexError("Release index thiếu SHA-256 hợp lệ.")
             files[name] = item
         if set(files) != set(expected):
+            if attempt + 1 == attempts:
+                return IndexReport("missing", (), {})
+            if delay:
+                time.sleep(delay)
+            continue
+        try:
+            simple_payload = fetch_simple_index(simple_url)
+        except IndexNotReady:
+            if attempt + 1 == attempts:
+                return IndexReport("missing", (), {})
+            if delay:
+                time.sleep(delay)
+            continue
+        if not isinstance(simple_payload, dict) or not isinstance(simple_payload.get("files"), list):
+            raise SmokeIndexError("Simple index có cấu trúc không hợp lệ.")
+        simple_files = {}
+        for item in simple_payload["files"]:
+            if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+                raise SmokeIndexError("Simple index chứa file không hợp lệ.")
+            name = item["filename"]
+            if name not in expected:
+                continue
+            hashes = item.get("hashes")
+            if name in simple_files or item.get("yanked", False) not in (False, None):
+                raise SmokeIndexError("Simple index chứa file trùng hoặc bị yank.")
+            if not isinstance(hashes, dict) or hashes.get("sha256") != files[name]["digests"]["sha256"]:
+                raise SmokeIndexError("Hash trên Simple index không khớp Release index.")
+            simple_files[name] = item
+        if set(simple_files) != set(expected):
             if attempt + 1 == attempts:
                 return IndexReport("missing", (), {})
             if delay:
@@ -122,7 +175,8 @@ def run_process(command: list[str], cwd: Path) -> subprocess.CompletedProcess:
         )
     except (OSError, subprocess.SubprocessError):
         # pip can print private URLs and local paths; never expose its output.
-        raise SmokeIndexError("Tiến trình smoke index thất bại.") from None
+        step = next((name for name in ("verify", "venv", "download", "install", "check", "version", "--help") if name in command), "process")
+        raise SmokeIndexError(f"Tiến trình smoke index thất bại ở bước {step}.") from None
 
 
 def smoke_index(version: str, *, python_executable: str = sys.executable, attempts: int = 6, delay: float = 10, artifact_dir: Path | None = None, manifest_sha256: str | None = None, test_pypi: bool = False) -> None:
@@ -180,8 +234,11 @@ def main() -> int:
         parser.error("--manifest-sha256 bắt buộc khi có --artifact-dir")
     try:
         smoke_index(args.expected_version, python_executable=args.python_executable, attempts=args.attempts, delay=args.delay, artifact_dir=args.artifact_dir, manifest_sha256=args.manifest_sha256, test_pypi=args.test_pypi)
-    except (SmokeIndexError, OSError):
-        print("Smoke index không đạt; không tiếp tục tạo Release.", file=sys.stderr)
+    except SmokeIndexError as error:
+        print(f"Smoke index không đạt ({error}); không tiếp tục tạo Release.", file=sys.stderr)
+        return 1
+    except OSError:
+        print("Smoke index không đạt (lỗi hệ thống); không tiếp tục tạo Release.", file=sys.stderr)
         return 1
     print(f"smoke_index=ok version={args.expected_version} index={'testpypi' if args.test_pypi else 'pypi'}")
     return 0

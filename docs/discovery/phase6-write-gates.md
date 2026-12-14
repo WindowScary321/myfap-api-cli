@@ -6,7 +6,7 @@
 
 | Nhóm | Bằng chứng tĩnh đã có | Còn thiếu trước khi mở CLI |
 |---|---|---|
-| `AddRate` student | POST ở cả v1/v2; query rateid/rateValue/rateComment. V1 campusCode/Authen/checksum, signer rateid; v2 CampusCode/Authen và body `{}`. Caller kiểm code 200 rồi lấy data. UI có lựa chọn 1–5. | Positive rating item/kiểu ID và liên kết với binding; ý nghĩa acknowledgment data; validation comment và kết quả submit trùng/không rõ. Lượt live rating list v1 hiện rỗng, không có ID để kiểm submit. |
+| `AddRate` student | POST ở cả v1/v2. V1 giữ query `campusCode/rateid/rateValue/rateComment/Authen/checksum`, signer `rateid`. **Build 34 viết lại v2:** query chỉ còn `rollNumber` (tùy chọn, bỏ `Authen`/`rateid`); chuyển sang **JSON body `{ id, rateValue, rateComment }`**, caller kiểm `rateValue` nguyên 1–5, bắt buộc `rateComment` khác rỗng khi `<= 3` sao, tối đa `2500` ký tự (`RATE_COMMENT_MAX_LENGTH`), kiểm `code == 200 && data === true`. | Positive rating item/kiểu ID và liên kết với binding; kiểm chứng live JSON body mới trên v2; ý nghĩa acknowledgment và kết quả submit trùng. Lượt live rating list v1 trước đây rỗng, còn v2 mới mở từ build 34 nhưng chưa kiểm chứng live. |
 | `UpdateTokedevices` student | GET **ghi**, không phải read. V1 CampusCode/Email/tokendevice/checksum ký bằng email; v2 cùng query bỏ checksum và dùng FAP credential hiện tại trong header. | Ack response theo từng version; semantics thay thế/thêm registration; reader token-file an toàn và test confirmation/no-replay. Không có device token thật được thu thập trong lượt này. |
 | Feedback list/form v2 | GET list: CampusCode/rollNumber. GET form thêm feedbackId; facade forward request. | Positive response shape, kiểu/nguồn ID, trạng thái/required fields. Chưa có CLI; không lấy tên route làm schema. |
 | Feedback submit v2 | POST với query CampusCode/rollNumber; body được caller chuyển nguyên trạng. | Schema câu trả lời, quan hệ với form, required/choices/types, ack và duplicate-submit. Không mở generic `--input` nhận JSON tùy ý. |
@@ -16,10 +16,10 @@ Nguồn nội bộ workspace: `analysis/modules/module_550.js:484–521`, `modul
 
 ## Không suy quá bằng chứng
 
-- Code 200 là điều kiện transport của AddRate đã thấy trong caller; **ý nghĩa data và xác nhận nghiệp vụ** chưa được kiểm. Không nói hoàn toàn không biết ack transport, cũng không suy code 200 bảo đảm mọi thay đổi đã được ghi đúng.
-- UI gợi ý comment cho rating dưới 4, nhưng bản decompile không thể hiện chắc chắn việc dừng sau cảnh báo. Không ghi đó là ràng buộc backend đã xác minh.
+- Code 200 (và `data === true` ở v2 build 34) là điều kiện transport của AddRate đã thấy trong caller; **chưa kiểm chứng live** ack thực tế hoặc ngữ nghĩa nghiệp vụ ở backend. Không tự kết luận endpoint đã mở an toàn nếu chưa có lượt ghi xác nhận.
+- Ở APK build 34 (`fn#7649`), client kiểm cứng ở phía ứng dụng rằng `rateValue <= 3` phải có `rateComment` không rỗng và độ dài tối đa `2500` ký tự; tuy nhiên chưa kiểm chứng backend có áp cùng ràng buộc hay không.
 - HTTP GET của push không chứng minh idempotent. Timeout hoặc mất response có thể là kết quả không rõ; tuyệt đối không refresh-and-replay hoặc khuyên retry mù.
-- Rating list v2 là stub nên giữ unsupported. Rating list v1 là endpoint thật trả list rỗng trong lượt live, không cung cấp bằng chứng cho kiểu item/ID hoặc khả năng submit.
+- Rating list v2 đã thoát trạng thái stub từ build 34 (`GetStudentRate`, đã mở lệnh đọc `myfap other rating list` trên v2 trong CLI nhưng **chưa kiểm chứng live**). Rating list v1 từng trả list rỗng trong lượt live trước đây, nên vẫn thiếu positive item/ID thực tế để mở `AddRate`.
 
 ## Cách bổ sung bằng chứng mà không đưa PII lên GitHub
 

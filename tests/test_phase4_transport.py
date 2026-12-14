@@ -22,6 +22,8 @@ class Phase4TransportTests(unittest.TestCase):
             ("GetTop10News", {"type": 2}, {"CampusCode": "TEST", "type": 2}),
             ("GetSubjets", {}, {"CampusCode": "TEST"}),
             ("GetWeekByDate", {"date": "2026-10-17"}, {"date": "2026-10-17"}),
+            ("GetTuitionNotice", self.query, self.query),
+            ("GetStudentRate", self.query, self.query),
             *((name, self.query, {"CampusCode": "TEST", **self.query}) for name in (
                 "GeFeeByRoll", "GetStudentById", "GetCampusInfo", "CheckOpenFeedBack",
                 "CheckUpdateProfile", "GetApplication", "GetNotificationByRoll", "GetSemesterMark")),
@@ -103,6 +105,8 @@ class Phase4TransportTests(unittest.TestCase):
         # GetStudentFeedbacks mở theo envelope live cùng ngày, item schema chưa positive.
         self.assertIn("GetVersion", v2.BOOTSTRAP_OPERATIONS)
         self.assertIn("GetStudentFeedbacks", v2.READ_OPERATIONS)
+        self.assertIn("GetTuitionNotice", v2.READ_OPERATIONS)
+        self.assertIn("GetStudentRate", v2.READ_OPERATIONS)
         for operation in ("GetStudentFeedbackForm", "AddRate", "UpdateTokedevices"):
             self.assertNotIn(operation, v2.SUPPORTED_OPERATIONS)
 
@@ -127,6 +131,8 @@ class Phase4TransportTests(unittest.TestCase):
             ("GetWeekByDate", {"date": "2026-02-30"}),
             ("GetWeekByDate", {"date": "2026-1-1"}),
             ("GetWeekByDate", {"date": "2026-10-17", "CampusCode": "TEST"}),
+            ("GetTuitionNotice", {**self.query, "CampusCode": "TEST"}),
+            ("GetStudentRate", {**self.query, "CampusCode": "TEST"}),
         )
         for operation, params in cases:
             with self.subTest(operation=operation, params=params), self.assertRaises(ApiError) as caught:

@@ -54,6 +54,8 @@ class CLIV2CapabilityTests(unittest.TestCase):
             (["other", "profile"], "CheckUpdateProfile"),
             (["other", "notification"], "GetNotificationByRoll"),
             (["other", "fee"], "GeFeeByRoll"),
+            (["other", "tuition-notice"], "GetTuitionNotice"),
+            (["other", "rating", "list"], "GetStudentRate"),
             (["other", "subjects"], "GetSubjets"),
         )
         original = self.path.read_bytes()
@@ -138,6 +140,8 @@ class CLIV2CapabilityTests(unittest.TestCase):
             (["other", "profile"], "CheckUpdateProfile"),
             (["other", "notification"], "GetNotificationByRoll"),
             (["other", "fee"], "GeFeeByRoll"),
+            (["other", "tuition-notice"], "GetTuitionNotice"),
+            (["other", "rating", "list"], "GetStudentRate"),
             (["other", "subjects"], "GetSubjets"),
         )
         original = self.path.read_bytes()

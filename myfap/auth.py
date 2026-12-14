@@ -21,6 +21,7 @@ from .storage import SessionFormatError, SessionStore, SessionStoreError
 CONFIG_DIR = Path.home() / ".myfap-api-cli"
 SESSION_FILE = CONFIG_DIR / "session.json"
 ACCESS_TOKEN_REFRESH_BUFFER = 30.0
+LOGOUT_TIMEOUT = 4.0
 
 
 class AuthError(ApiError):
@@ -75,6 +76,7 @@ class MyFapAuth:
         self.session.headers.update({"User-Agent": "okhttp/4.9.2"})
         self.authen_key = self.mssv = self.email = None
         self.jwt_token = self.refresh_token = None
+        self.fap_refresh_token = self.fap_expires_at = None
         self.subject = self.login_nonce = self.access_token_expires_at = None
         self._binding = None
         self._fap_ready = None
@@ -88,6 +90,7 @@ class MyFapAuth:
         return {
             "authen_key": self.authen_key, "mssv": self.mssv, "email": self.email,
             "jwt_token": self.jwt_token, "refresh_token": self.refresh_token,
+            "fap_refresh_token": self.fap_refresh_token, "fap_expires_at": self.fap_expires_at,
             "campus": binding[0], "api_version": binding[1], "account_type": binding[2],
             "oidc_subject": self.subject, "oidc_nonce": self.login_nonce,
             "oidc_validated": self._oidc_validated,
@@ -101,10 +104,15 @@ class MyFapAuth:
         campus, version, account = data.get("campus"), data.get("api_version", "v1"), data.get("account_type", "student")
         if not _text(campus) or version not in ("v1", "v2") or not _text(account):
             raise SessionBindingError("Session thiếu binding hợp lệ. Hãy chạy 'myfap login -f'.")
-        for field in ("authen_key", "mssv", "email", "jwt_token", "refresh_token"):
+        for field in ("authen_key", "mssv", "email", "jwt_token", "refresh_token", "fap_refresh_token"):
             value = data.get(field)
             if value is not None and not _text(value):
                 raise SessionBindingError("Session có trường credential hoặc identity không hợp lệ. Hãy đăng nhập lại.")
+        fap_expires_at = data.get("fap_expires_at")
+        if fap_expires_at is not None and (
+            isinstance(fap_expires_at, bool) or not isinstance(fap_expires_at, (int, float)) or not math.isfinite(fap_expires_at)
+        ):
+            raise SessionBindingError("Session có metadata thời hạn không hợp lệ. Hãy đăng nhập lại.")
         if account == "student" and any(not _text(data.get(field)) for field in ("mssv", "email")):
             raise SessionBindingError("Session thiếu identity sinh viên hợp lệ. Hãy đăng nhập lại.")
         subject, nonce = data.get("oidc_subject"), data.get("oidc_nonce")
@@ -112,8 +120,9 @@ class MyFapAuth:
             raise SessionBindingError("Session có metadata OIDC không hợp lệ. Hãy đăng nhập lại.")
         self._binding = (campus, version, account)
         self.campus, self.api_version, self.account_type = tuple(requested if requested is not None else stored for requested, stored in zip(self._requested, self._binding))
-        for field in ("authen_key", "mssv", "email", "jwt_token", "refresh_token"):
+        for field in ("authen_key", "mssv", "email", "jwt_token", "refresh_token", "fap_refresh_token"):
             setattr(self, field, data.get(field))
+        self.fap_expires_at = fap_expires_at
         self.subject, self.login_nonce = subject, nonce
         self._oidc_validated = data.get("oidc_validated") is True and _text(self.subject)
         self._fap_ready = bool(self.authen_key) and data.get("fap_needs_reauth", False) is False
@@ -227,6 +236,19 @@ class MyFapAuth:
         if same_identity_scope and self.mssv and (self.mssv != roll or self.email != email):
             raise AuthError("Identity FAP thay đổi ngoài luồng đăng nhập. Hãy đăng nhập lại.")
         self.authen_key, self.mssv, self.email = key, roll, email
+        if self.api_version == "v2":
+            fap_refresh = row.get("refreshToken")
+            expires_in = row.get("expiresIn")
+            self.fap_refresh_token = fap_refresh if _text(fap_refresh) else None
+            self.fap_expires_at = (
+                time.time() + expires_in
+                if isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool)
+                and math.isfinite(expires_in) and expires_in > 0
+                else None
+            )
+        else:
+            self.fap_refresh_token = None
+            self.fap_expires_at = None
         self._binding = (self.campus, self.api_version, self.account_type)
         self._fap_ready = True
 
@@ -235,6 +257,8 @@ class MyFapAuth:
         self.refresh_token = tokens.get("refresh_token", self.refresh_token)
         self.access_token_expires_at = None
         self.authen_key = None
+        self.fap_refresh_token = None
+        self.fap_expires_at = None
         self._fap_ready = False
         self._oidc_validated = False
 
@@ -254,8 +278,69 @@ class MyFapAuth:
             and math.isfinite(value) and value <= time.time() + ACCESS_TOKEN_REFRESH_BUFFER
         )
 
+    def _refresh_gateway_locked(self):
+        if (
+            self.api_version != "v2"
+            or self._binding != (self.campus, "v2", self.account_type)
+            or not _text(self.authen_key)
+            or not _text(self.fap_refresh_token)
+        ):
+            return False
+        from . import v2
+
+        try:
+            print("[*] Đang làm mới session qua FAP gateway...", file=sys.stderr)
+            result = v2.request(
+                self.session,
+                "RefreshToken",
+                credential=self.authen_key,
+                campus=self.campus,
+                body={"refreshToken": self.fap_refresh_token},
+                timeout=self.timeout or 10,
+            )
+            payload = read_response(result, api_version="v2", operation="RefreshToken")
+            rows = payload["data"]
+            if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+                raise AuthError("Gateway refresh không trả session hợp lệ.")
+            row = rows[0]
+            new_key = row.get("authenKey")
+            if not _text(new_key):
+                raise AuthError("Gateway refresh thiếu authenKey hợp lệ.")
+            campus = row.get("campusCode", row.get("CampusCode"))
+            if campus is not None and campus != self.campus:
+                raise AuthError("Gateway refresh đổi campus ngoài phiên.")
+            account = row.get("typeAcc")
+            if account is not None and account != self.account_type:
+                raise AuthError("Gateway refresh đổi loại tài khoản.")
+            roll = row.get("rollnumber", row.get("rollNumber"))
+            email = row.get("email")
+            if (roll is not None and roll != self.mssv) or (email is not None and email != self.email):
+                raise AuthError("Gateway refresh đổi identity sinh viên.")
+        except (requests.RequestException, ApiError):
+            self.fap_refresh_token = None
+            self.fap_expires_at = None
+            return False
+
+        self.authen_key = new_key
+        new_refresh = row.get("refreshToken")
+        if _text(new_refresh):
+            self.fap_refresh_token = new_refresh
+        expires_in = row.get("expiresIn")
+        self.fap_expires_at = (
+            time.time() + expires_in
+            if isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool)
+            and math.isfinite(expires_in) and expires_in > 0
+            else None
+        )
+        self._fap_ready = True
+        self.store.write(self._snapshot())
+        print("[*] Làm mới session FAP gateway thành công!", file=sys.stderr)
+        return True
+
     def _refresh_locked(self):
         self._check_supported()
+        if self._refresh_gateway_locked():
+            return True
         if not self.refresh_token:
             return False
         if not _text(self.subject):
@@ -425,9 +510,37 @@ class MyFapAuth:
         except Exception:
             raise AuthError("Không hoàn tất được đăng nhập an toàn. Hãy thử lại.") from None
 
-    def logout(self):
+    def logout(self, *, revoke=False):
         try:
             with self.store.lock(cleanup=True):
+                if revoke:
+                    try:
+                        data = self.store.read()
+                    except SessionFormatError:
+                        print("[!] Session hỏng JSON; bỏ qua revoke trên server và xóa file local.", file=sys.stderr)
+                        data = None
+                    if (
+                        isinstance(data, dict)
+                        and data.get("api_version") == "v2"
+                        and _text(data.get("campus"))
+                        and _text(data.get("authen_key"))
+                        and _text(data.get("fap_refresh_token"))
+                    ):
+                        from . import v2
+
+                        timeout = min(self.timeout or LOGOUT_TIMEOUT, LOGOUT_TIMEOUT)
+                        try:
+                            response = v2.request(
+                                self.session,
+                                "Logout",
+                                credential=data["authen_key"],
+                                campus=data["campus"],
+                                body={"refreshToken": data["fap_refresh_token"]},
+                                timeout=timeout,
+                            )
+                            read_response(response, api_version="v2", operation="Logout")
+                        except ApiError:
+                            print("[!] Không thu hồi được phiên trên server; vẫn tiếp tục xóa session local.", file=sys.stderr)
                 return self.store.delete()
         except (OSError, SessionStoreError):
             raise AuthError("Không xóa được session an toàn.") from None
