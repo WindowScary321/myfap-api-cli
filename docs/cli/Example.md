@@ -184,6 +184,15 @@ myfap schedule --ics --stdout > schedule.ics
   ```
 
 Session chỉ được thay sau khi đăng nhập và handshake thành công. Xem [quy tắc session và refresh](oauth-session.md) trước khi dùng lại session từ phiên bản cũ.
+
+### Đăng xuất và xóa session
+```sh
+myfap logout
+myfap logout --revoke
+```
+
+Mặc định `myfap logout` chỉ xóa file `session.json` trên máy mà không đọc nội dung JSON hay gọi mạng, nên vẫn dọn được cả file bị hỏng. Khi cần thu hồi thêm `refreshToken` của phiên API v2 trên server trước khi xóa file, thêm cờ `--revoke`; yêu cầu này chạy best-effort với timeout tối đa 4 giây và file session trên máy vẫn bị xóa kể cả khi mạng lỗi.
+
 ### Trỏ vào file ``session.json`` vào vị trí tùy chỉnh
   ```
   myfap --config "%appdata%\myfap-api-cli\session.json" login
